@@ -35,36 +35,50 @@ public class SecurityConfig {
 
             .authorizeHttpRequests(auth -> auth
 
-            	    // Public authentication endpoints
-            	    .requestMatchers(
-            	        HttpMethod.POST,
-            	        "/api/auth/register",
-            	        "/api/auth/login"
-            	    ).permitAll()
+                // Public authentication endpoints
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/api/auth/register",
+                    "/api/auth/login"
+                ).permitAll()
 
-            	    // Admin endpoints
-            	    .requestMatchers("/api/admin/**")
-            	        .hasRole("ADMIN")
+                // Public category endpoints
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/api/categories",
+                    "/api/categories/**"
+                ).permitAll()
+                
+                // Public product endpoints
+                .requestMatchers(
+                        HttpMethod.GET,
+                        "/api/products",
+                        "/api/products/**"
+                ).permitAll()
 
-            	    // Operations endpoints
-            	    .requestMatchers("/api/operations/**")
-            	        .hasAnyRole("ADMIN", "OPERATIONS")
+                // Admin endpoints
+                .requestMatchers("/api/admin/**")
+                    .hasRole("ADMIN")
 
-            	    // Customer endpoints
-            	    .requestMatchers(
-            	        "/api/customers/**",
-            	        "/api/addresses/**",
-            	        "/api/cart/**",
-            	        "/api/wishlist/**"
-            	    ).hasRole("CUSTOMER")
+                // Operations endpoints
+                .requestMatchers("/api/operations/**")
+                    .hasAnyRole("ADMIN", "OPERATIONS")
 
-            	    // Temporary authenticated test endpoint
-            	    .requestMatchers("/api/test/**")
-            	        .authenticated()
+                // Customer endpoints
+                .requestMatchers(
+                    "/api/customers/**",
+                    "/api/addresses/**",
+                    "/api/cart/**",
+                    "/api/wishlist/**"
+                ).hasRole("CUSTOMER")
 
-            	    // Deny access to undefined endpoints
-            	    .anyRequest().denyAll()
-            	)
+                // Temporary authenticated test endpoint
+                .requestMatchers("/api/test/**")
+                    .authenticated()
+
+                // Deny access to undefined endpoints
+                .anyRequest().denyAll()
+            )
 
             .sessionManagement(session -> session
                 .sessionCreationPolicy(
@@ -72,12 +86,25 @@ public class SecurityConfig {
             )
 
             .exceptionHandling(exception -> exception
+
+                // Handle 401 Unauthorized
                 .authenticationEntryPoint(
                     (request, response, ex) -> {
                         response.setStatus(401);
                         response.setContentType("application/json");
                         response.getWriter().write(
                             "{\"status\":401,\"message\":\"Authentication required\"}"
+                        );
+                    }
+                )
+
+                // Handle 403 Forbidden
+                .accessDeniedHandler(
+                    (request, response, ex) -> {
+                        response.setStatus(403);
+                        response.setContentType("application/json");
+                        response.getWriter().write(
+                            "{\"status\":403,\"message\":\"Access denied\"}"
                         );
                     }
                 )
@@ -106,4 +133,6 @@ public class SecurityConfig {
 
         return registration;
     }
+    
+    
 }

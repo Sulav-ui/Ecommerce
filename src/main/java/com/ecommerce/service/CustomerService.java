@@ -19,6 +19,11 @@ import com.ecommerce.exception.InvalidCredentialsException;
 
 import com.ecommerce.dto.LoginResponse;
 import com.ecommerce.security.JwtService;
+import com.ecommerce.dto.CustomerUpdateRequest;
+import org.springframework.transaction.annotation.Transactional;
+import com.ecommerce.dto.ChangePasswordRequest;
+import java.nio.charset.StandardCharsets;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class CustomerService {
@@ -136,6 +141,89 @@ public class CustomerService {
 		            mapToResponse(customer)
 		    );
 		}
+	  
+	 
+	  public CustomerResponse getCustomerProfile(String email) {
+
+		    Customer customer = customerRepository.findByEmail(email)
+		            .orElseThrow(() ->
+		                new InvalidCredentialsException("Authentication required")
+		            );
+
+		    return mapToResponse(customer);
+		}
+	  
+	  @Transactional
+	  public CustomerResponse updateCustomerProfile(
+	          String email, CustomerUpdateRequest request) {
+
+	      Customer customer = customerRepository.findByEmail(email)
+	              .orElseThrow(() ->
+	                  new InvalidCredentialsException("Authentication required")
+	              );
+
+	      customer.setFirstName(request.getFirstName().trim());
+	      customer.setLastName(request.getLastName().trim());
+	      customer.setPhone(request.getPhone());
+
+	      Customer updatedCustomer = customerRepository.save(customer);
+
+	      return mapToResponse(updatedCustomer);
+	  }
+	  
+	  
+	  @Transactional
+	  public void changePassword(
+	          String email, ChangePasswordRequest request) {
+
+	      Customer customer = customerRepository.findByEmail(email)
+	              .orElseThrow(() ->
+	                  new InvalidCredentialsException("Authentication required")
+	              );
+
+	      // Verify current password
+	      if (request.getCurrentPassword()
+	              .getBytes(StandardCharsets.UTF_8).length > 72
+	              || !passwordEncoder.matches(
+	                  request.getCurrentPassword(),
+	                  customer.getPassword())) {
+
+	          throw new IllegalArgumentException(
+	                  "Current password is incorrect");
+	      }
+
+	      // Verify new password and confirmation
+	      if (!request.getNewPassword()
+	              .equals(request.getConfirmPassword())) {
+
+	          throw new IllegalArgumentException(
+	                  "New password and confirm password do not match");
+	      }
+
+	      // Validate BCrypt byte limit
+	      if (request.getNewPassword()
+	              .getBytes(StandardCharsets.UTF_8).length > 72) {
+
+	          throw new IllegalArgumentException(
+	                  "Password must not exceed 72 bytes");
+	      }
+
+	      // Prevent reuse of current password
+	      if (passwordEncoder.matches(
+	              request.getNewPassword(),
+	              customer.getPassword())) {
+
+	          throw new IllegalArgumentException(
+	                  "New password must be different from current password");
+	      }
+
+	      // Hash and update the password
+	      customer.setPassword(
+	              passwordEncoder.encode(request.getNewPassword()));
+
+	      // Save updated customer
+	      customerRepository.save(customer);
+	  }
 	
 
 }
