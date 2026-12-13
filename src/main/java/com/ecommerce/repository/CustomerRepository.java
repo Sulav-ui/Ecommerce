@@ -20,4 +20,6 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 	@Query("SELECT c FROM Customer c WHERE c.email = :email")
 	Optional<Customer> findByEmailForUpdate(
 	        @Param("email") String email);
+	
+	
 }

@@ -12,6 +12,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 
 import com.ecommerce.security.JwtAuthenticationFilter;
+import org.springframework.security.access.prepost.PreAuthorize;
 
 @Configuration
 @EnableWebSecurity

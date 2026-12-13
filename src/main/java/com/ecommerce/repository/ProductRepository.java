@@ -50,4 +50,9 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
     @Query("SELECT p FROM Product p WHERE p.id = :id AND p.deleted = false")
     Optional<Product> findByIdAndDeletedFalseForUpdate(
             @Param("id") Long id);
+    
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Product p WHERE p.id = :id")
+    Optional<Product> findByIdForInventoryUpdate(
+            @Param("id") Long id);
 }
