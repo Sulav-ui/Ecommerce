@@ -6,13 +6,12 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 
 import com.ecommerce.security.JwtAuthenticationFilter;
-import org.springframework.security.access.prepost.PreAuthorize;
 
 @Configuration
 @EnableWebSecurity
@@ -21,78 +20,157 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
+    // ==========================================
+    // 1. CONSTRUCTOR
+    // ==========================================
+
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter) {
 
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
     }
 
+
+    // ==========================================
+    // 2. SECURITY FILTER CHAIN
+    // ==========================================
+
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http) throws Exception {
 
         http
+
             .csrf(csrf -> csrf.disable())
 
             .authorizeHttpRequests(auth -> auth
 
-                // Public authentication endpoints
+                // ==========================================
+                // PUBLIC AUTHENTICATION ENDPOINTS
+                // ==========================================
+
                 .requestMatchers(
                     HttpMethod.POST,
                     "/api/auth/register",
                     "/api/auth/login"
                 ).permitAll()
 
-                // Public category endpoints
+
+                // ==========================================
+                // PUBLIC CATEGORY ENDPOINTS
+                // ==========================================
+
                 .requestMatchers(
                     HttpMethod.GET,
                     "/api/categories",
                     "/api/categories/**"
                 ).permitAll()
-                
-                // Public product endpoints
+
+
+                // ==========================================
+                // PUBLIC PRODUCT ENDPOINTS
+                // ==========================================
+
                 .requestMatchers(
-                        HttpMethod.GET,
-                        "/api/products",
-                        "/api/products/**"
+                    HttpMethod.GET,
+                    "/api/products",
+                    "/api/products/**"
                 ).permitAll()
 
-                // Admin endpoints
-                .requestMatchers("/api/admin/**")
-                    .hasRole("ADMIN")
 
-                // Operations endpoints
-                .requestMatchers("/api/operations/**")
-                    .hasAnyRole("ADMIN", "OPERATIONS")
+                // ==========================================
+                // STRIPE WEBHOOK ENDPOINT
+                // ==========================================
 
-                // Customer endpoints
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/api/webhooks/stripe"
+                ).permitAll()
+
+
+                // ==========================================
+                // ADMIN ENDPOINTS
+                // ==========================================
+
+                .requestMatchers(
+                    "/api/admin/**"
+                ).hasRole("ADMIN")
+
+
+                // ==========================================
+                // OPERATIONS ENDPOINTS
+                // ==========================================
+
+                .requestMatchers(
+                    "/api/operations/**"
+                ).hasAnyRole("ADMIN", "OPERATIONS")
+
+
+                // ==========================================
+                // CUSTOMER ENDPOINTS
+                // ==========================================
+
                 .requestMatchers(
                     "/api/customers/**",
                     "/api/addresses/**",
+                    "/api/cart",
                     "/api/cart/**",
-                    "/api/wishlist/**"
+                    "/api/wishlist",
+                    "/api/wishlist/**",
+                    "/api/orders",
+                    "/api/orders/**",
+                    "/api/payments",
+                    "/api/payments/**"
                 ).hasRole("CUSTOMER")
 
-                // Temporary authenticated test endpoint
-                .requestMatchers("/api/test/**")
-                    .authenticated()
 
-                // Deny access to undefined endpoints
+                // ==========================================
+                // TEMPORARY TEST ENDPOINTS
+                // ==========================================
+
+                .requestMatchers(
+                    "/api/test/**"
+                ).authenticated()
+
+
+                // ==========================================
+                // DENY UNDEFINED ENDPOINTS
+                // ==========================================
+
                 .anyRequest().denyAll()
+
             )
+
+
+            // ==========================================
+            // 3. STATELESS SESSION MANAGEMENT
+            // ==========================================
 
             .sessionManagement(session -> session
+
                 .sessionCreationPolicy(
-                    SessionCreationPolicy.STATELESS)
+                    SessionCreationPolicy.STATELESS
+                )
             )
+
+
+            // ==========================================
+            // 4. EXCEPTION HANDLING
+            // ==========================================
 
             .exceptionHandling(exception -> exception
 
                 // Handle 401 Unauthorized
+
                 .authenticationEntryPoint(
                     (request, response, ex) -> {
+
                         response.setStatus(401);
-                        response.setContentType("application/json");
+
+                        response.setContentType(
+                            "application/json"
+                        );
+
                         response.getWriter().write(
                             "{\"status\":401,\"message\":\"Authentication required\"}"
                         );
@@ -100,10 +178,16 @@ public class SecurityConfig {
                 )
 
                 // Handle 403 Forbidden
+
                 .accessDeniedHandler(
                     (request, response, ex) -> {
+
                         response.setStatus(403);
-                        response.setContentType("application/json");
+
+                        response.setContentType(
+                            "application/json"
+                        );
+
                         response.getWriter().write(
                             "{\"status\":403,\"message\":\"Access denied\"}"
                         );
@@ -111,9 +195,19 @@ public class SecurityConfig {
                 )
             )
 
+
+            // ==========================================
+            // 5. DISABLE DEFAULT AUTHENTICATION
+            // ==========================================
+
             .formLogin(form -> form.disable())
 
             .httpBasic(basic -> basic.disable())
+
+
+            // ==========================================
+            // 6. REGISTER JWT AUTHENTICATION FILTER
+            // ==========================================
 
             .addFilterBefore(
                 jwtAuthenticationFilter,
@@ -122,6 +216,11 @@ public class SecurityConfig {
 
         return http.build();
     }
+
+
+    // ==========================================
+    // 7. PREVENT DUPLICATE FILTER REGISTRATION
+    // ==========================================
 
     @Bean
     public FilterRegistrationBean<JwtAuthenticationFilter>
@@ -134,6 +233,5 @@ public class SecurityConfig {
 
         return registration;
     }
-    
-    
+
 }

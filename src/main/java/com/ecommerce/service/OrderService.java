@@ -1,105 +1,52 @@
 package com.ecommerce.service;
 
-import org.springframework.stereotype.Service;
-
-import com.ecommerce.repository.AddressRepository;
-import com.ecommerce.repository.CartItemRepository;
-import com.ecommerce.repository.CartRepository;
-import com.ecommerce.repository.CustomerRepository;
-import com.ecommerce.repository.OrderAddressRepository;
-import com.ecommerce.repository.OrderItemRepository;
-import com.ecommerce.repository.OrderRepository;
-import com.ecommerce.repository.ProductRepository;
-import com.ecommerce.repository.StockReservationRepository;
-import org.springframework.security.access.prepost.PreAuthorize;
-import java.util.List;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
-import com.ecommerce.entity.OrderAddress;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
-import com.ecommerce.dto.CancelOrderRequest;
-import com.ecommerce.exception.OrderCancellationException;
-import com.ecommerce.dto.UpdateOrderStatusRequest;
-import com.ecommerce.exception.InvalidOrderStatusException;
-
-import com.ecommerce.dto.PageResponse;
-import com.ecommerce.util.OrderPagination;
-import org.springframework.data.domain.PageRequest;
-
-import java.time.LocalDateTime;
-import java.util.Optional;
-
-import org.springframework.transaction.annotation.Transactional;
-
-import com.ecommerce.entity.StockReservation;
-import com.ecommerce.enums.ReservationStatus;
-import com.ecommerce.repository.CategoryRepository;
-
-import com.ecommerce.dto.CheckoutRequest;
-
-import com.ecommerce.entity.Address;
-import com.ecommerce.entity.Cart;
-import com.ecommerce.entity.CartItem;
-import com.ecommerce.entity.Product;
-import com.ecommerce.entity.Category;
-
-import com.ecommerce.enums.PaymentMethod;
-
-import com.ecommerce.exception.AddressNotFoundException;
-import com.ecommerce.exception.EmptyCartException;
-import com.ecommerce.exception.InvalidPaymentMethodException;
-import com.ecommerce.exception.ProductNotFoundException;
-import com.ecommerce.exception.ProductUnavailableException;
-import com.ecommerce.exception.IdempotencyConflictException;
-
+import java.util.List;
 import java.util.Locale;
-
-import com.ecommerce.entity.Customer;
-import com.ecommerce.exception.InvalidCredentialsException;
-import com.ecommerce.entity.Order;
-import com.ecommerce.exception.OrderNotFoundException;
-
-import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
-import com.ecommerce.dto.OrderResponse;
-import com.ecommerce.dto.OrderItemResponse;
-import com.ecommerce.dto.OrderAddressResponse;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
-import com.ecommerce.enums.OrderStatus;
-import com.ecommerce.enums.PaymentStatus;
+import com.ecommerce.dto.*;
+import com.ecommerce.entity.*;
+import com.ecommerce.enums.*;
+import com.ecommerce.exception.*;
+import com.ecommerce.repository.*;
+import com.ecommerce.util.OrderPagination;
 
-import com.ecommerce.entity.OrderItem;
-
-import com.ecommerce.exception.InvalidReservationStatusException;
+import com.ecommerce.service.CouponUsageService.CouponPreparation;
 
 @Service
 public class OrderService {
 
     private final OrderRepository orderRepository;
-
     private final OrderItemRepository orderItemRepository;
-
     private final OrderAddressRepository orderAddressRepository;
-
     private final StockReservationRepository stockReservationRepository;
-
     private final CustomerRepository customerRepository;
-
     private final AddressRepository addressRepository;
-
     private final CartRepository cartRepository;
-
     private final CartItemRepository cartItemRepository;
-
     private final ProductRepository productRepository;
-
     private final InventoryService inventoryService;
-    
+    private final CategoryRepository categoryRepository;
+    private final PaymentRepository paymentRepository;
+    private final CouponUsageService couponUsageService;
+
     private static final String DEFAULT_CURRENCY = "USD";
 
     private static final int MONEY_SCALE = 2;
@@ -109,15 +56,21 @@ public class OrderService {
 
     private static final BigDecimal MAX_ORDER_AMOUNT =
             new BigDecimal("99999999999999999.99");
-    
+
+    private static final BigDecimal MINIMUM_PAYMENT_AMOUNT =
+            new BigDecimal("0.50");
+
     private static final long RESERVATION_EXPIRATION_MINUTES = 15;
-    
-    private final CategoryRepository categoryRepository;
-    
+
     private static final int EXPIRATION_BATCH_SIZE = 100;
 
     private static final String EXPIRATION_REASON =
             "Order automatically cancelled due to payment timeout";
+
+
+    // ==========================================
+    // 1. CONSTRUCTOR
+    // ==========================================
 
     public OrderService(
             OrderRepository orderRepository,
@@ -129,7 +82,10 @@ public class OrderService {
             CartRepository cartRepository,
             CartItemRepository cartItemRepository,
             ProductRepository productRepository,
-            InventoryService inventoryService, CategoryRepository categoryRepository) {
+            InventoryService inventoryService,
+            CategoryRepository categoryRepository,
+            PaymentRepository paymentRepository,
+            CouponUsageService couponUsageService) {
 
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -142,17 +98,25 @@ public class OrderService {
         this.productRepository = productRepository;
         this.inventoryService = inventoryService;
         this.categoryRepository = categoryRepository;
+        this.paymentRepository = paymentRepository;
+        this.couponUsageService = couponUsageService;
     }
-    
-    
+
+
+    // ==========================================
+    // 2. NORMALIZE MONEY
+    // ==========================================
+
     private BigDecimal normalizeMoney(BigDecimal amount) {
 
         if (amount == null) {
+
             throw new IllegalArgumentException(
                     "Monetary amount is required");
         }
 
         if (amount.signum() < 0) {
+
             throw new IllegalArgumentException(
                     "Monetary amount cannot be negative");
         }
@@ -162,18 +126,72 @@ public class OrderService {
                 MONEY_ROUNDING);
 
         if (normalizedAmount.compareTo(MAX_ORDER_AMOUNT) > 0) {
+
             throw new IllegalArgumentException(
                     "Order amount exceeds supported limit");
         }
 
         return normalizedAmount;
     }
-    
-    
+
+
+    // ==========================================
+    // 3. NORMALIZE COUPON CODE
+    // ==========================================
+
+    private String normalizeCouponCode(String couponCode) {
+
+        if (couponCode == null) {
+
+            return null;
+        }
+
+        String normalizedCode = couponCode.trim()
+                .toUpperCase(Locale.ROOT);
+
+        if (!normalizedCode.matches("^[A-Z0-9_-]{3,50}$")) {
+
+            throw new InvalidCouponException(
+                    "Invalid coupon code format");
+        }
+
+        return normalizedCode;
+    }
+
+
+    // ==========================================
+    // 4. CALCULATE ITEM SUBTOTAL
+    // ==========================================
+
+    private BigDecimal calculateItemSubtotal(
+            BigDecimal unitPrice,
+            int quantity) {
+
+        if (quantity <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Product quantity must be positive");
+        }
+
+        BigDecimal normalizedPrice =
+                normalizeMoney(unitPrice);
+
+        BigDecimal subtotal = normalizedPrice.multiply(
+                BigDecimal.valueOf(quantity));
+
+        return normalizeMoney(subtotal);
+    }
+
+
+    // ==========================================
+    // 5. CALCULATE ORDER SUBTOTAL
+    // ==========================================
+
     private BigDecimal calculateSubtotal(
             List<OrderItem> orderItems) {
 
         if (orderItems == null || orderItems.isEmpty()) {
+
             throw new EmptyCartException(
                     "Order must contain at least one product");
         }
@@ -184,54 +202,29 @@ public class OrderService {
 
         return normalizeMoney(subtotal);
     }
-    
-    
-    private OrderAddress createShippingAddressSnapshot(
-            Order order,
-            Address address) {
 
-        OrderAddress orderAddress = new OrderAddress();
 
-        orderAddress.setOrder(order);
+    // ==========================================
+    // 6. CALCULATE COUPON DISCOUNT
+    // ==========================================
 
-        orderAddress.setFullName(address.getFullName());
-
-        orderAddress.setPhone(address.getPhone());
-
-        orderAddress.setAddressLine1(
-                address.getAddressLine1());
-
-        orderAddress.setAddressLine2(
-                address.getAddressLine2());
-
-        orderAddress.setCity(address.getCity());
-
-        orderAddress.setState(address.getState());
-
-        orderAddress.setPostalCode(
-                address.getPostalCode());
-
-        orderAddress.setCountry(address.getCountry());
-
-        return orderAddress;
-    }
-    
-    private OrderAddress saveShippingAddress(
-            OrderAddress orderAddress) {
-
-        return orderAddressRepository
-                .saveAndFlush(orderAddress);
-    }
-    
-    
     private BigDecimal calculateDiscount(
-            BigDecimal subtotal) {
+            CouponPreparation preparation) {
 
-        // Coupon and discount logic will be implemented later.
+        if (preparation == null) {
 
-        return normalizeMoney(BigDecimal.ZERO);
+            return normalizeMoney(BigDecimal.ZERO);
+        }
+
+        return normalizeMoney(
+                preparation.discountAmount());
     }
-    
+
+
+    // ==========================================
+    // 7. CALCULATE SHIPPING CHARGE
+    // ==========================================
+
     private BigDecimal calculateShippingCharge(
             BigDecimal subtotal,
             Address shippingAddress) {
@@ -240,8 +233,12 @@ public class OrderService {
 
         return normalizeMoney(BigDecimal.ZERO);
     }
-    
-    
+
+
+    // ==========================================
+    // 8. CALCULATE TAX
+    // ==========================================
+
     private BigDecimal calculateTax(
             BigDecimal subtotal,
             BigDecimal discountAmount,
@@ -252,7 +249,12 @@ public class OrderService {
 
         return normalizeMoney(BigDecimal.ZERO);
     }
-    
+
+
+    // ==========================================
+    // 9. CALCULATE TOTAL AMOUNT
+    // ==========================================
+
     private BigDecimal calculateTotalAmount(
             BigDecimal subtotal,
             BigDecimal discountAmount,
@@ -260,11 +262,15 @@ public class OrderService {
             BigDecimal taxAmount) {
 
         subtotal = normalizeMoney(subtotal);
+
         discountAmount = normalizeMoney(discountAmount);
+
         shippingCharge = normalizeMoney(shippingCharge);
+
         taxAmount = normalizeMoney(taxAmount);
 
         if (discountAmount.compareTo(subtotal) > 0) {
+
             throw new IllegalArgumentException(
                     "Discount cannot exceed order subtotal");
         }
@@ -276,17 +282,23 @@ public class OrderService {
 
         return normalizeMoney(totalAmount);
     }
-    
+
+
+    // ==========================================
+    // 10. APPLY ORDER PRICING
+    // ==========================================
+
     private void applyOrderPricing(
             Order order,
             List<OrderItem> orderItems,
-            Address shippingAddress) {
+            Address shippingAddress,
+            CouponPreparation couponPreparation) {
 
         BigDecimal subtotal =
                 calculateSubtotal(orderItems);
 
         BigDecimal discountAmount =
-                calculateDiscount(subtotal);
+                calculateDiscount(couponPreparation);
 
         BigDecimal shippingCharge =
                 calculateShippingCharge(
@@ -307,7 +319,18 @@ public class OrderService {
                         shippingCharge,
                         taxAmount);
 
+        if (totalAmount.compareTo(MINIMUM_PAYMENT_AMOUNT) < 0) {
+
+            throw new IllegalArgumentException(
+                    "Order total must be at least $0.50");
+        }
+
         order.setSubtotal(subtotal);
+
+        order.setCouponCode(
+                couponPreparation == null
+                        ? null
+                        : couponPreparation.couponCode());
 
         order.setDiscountAmount(discountAmount);
 
@@ -319,27 +342,16 @@ public class OrderService {
 
         order.setCurrency(DEFAULT_CURRENCY);
     }
-    private BigDecimal calculateItemSubtotal(
-            BigDecimal unitPrice,
-            int quantity) {
 
-        if (quantity <= 0) {
-            throw new IllegalArgumentException(
-                    "Product quantity must be positive");
-        }
 
-        BigDecimal normalizedPrice =
-                normalizeMoney(unitPrice);
+    // ==========================================
+    // 11. GET CUSTOMER BY EMAIL
+    // ==========================================
 
-        BigDecimal subtotal = normalizedPrice.multiply(
-                BigDecimal.valueOf(quantity));
-
-        return normalizeMoney(subtotal);
-    }
-    
     private Customer getCustomerByEmail(String email) {
 
         if (email == null || email.isBlank()) {
+
             throw new InvalidCredentialsException(
                     "Authentication required");
         }
@@ -354,16 +366,23 @@ public class OrderService {
                                 "Authentication required"));
 
         if (!customer.isActive()) {
+
             throw new InvalidCredentialsException(
                     "Customer account is inactive");
         }
 
         return customer;
     }
-    
+
+
+    // ==========================================
+    // 12. GET CUSTOMER WITH DATABASE LOCK
+    // ==========================================
+
     private Customer getCustomerForUpdate(String email) {
 
         if (email == null || email.isBlank()) {
+
             throw new InvalidCredentialsException(
                     "Authentication required");
         }
@@ -378,97 +397,19 @@ public class OrderService {
                                 "Authentication required"));
 
         if (!customer.isActive()) {
+
             throw new InvalidCredentialsException(
                     "Customer account is inactive");
         }
 
         return customer;
     }
-    
-    
-    private OrderItem createOrderItemSnapshot(
-            Order order,
-            Product product,
-            int quantity) {
 
-        if (quantity <= 0) {
-            throw new IllegalArgumentException(
-                    "Product quantity must be positive");
-        }
 
-        BigDecimal unitPrice =
-                normalizeMoney(product.getPrice());
+    // ==========================================
+    // 13. FIND ORDER
+    // ==========================================
 
-        BigDecimal subtotal =
-                calculateItemSubtotal(unitPrice, quantity);
-
-        OrderItem orderItem = new OrderItem();
-
-        orderItem.setOrder(order);
-
-        orderItem.setProduct(product);
-
-        orderItem.setProductName(product.getName());
-
-        orderItem.setSku(product.getSku());
-
-        orderItem.setImageUrl(product.getImageUrl());
-
-        orderItem.setUnitPrice(unitPrice);
-
-        orderItem.setQuantity(quantity);
-
-        orderItem.setSubtotal(subtotal);
-
-        return orderItem;
-    }
-    
-    private List<OrderItem> prepareOrderItems(
-            Order order,
-            List<CartItem> cartItems) {
-
-        if (cartItems == null || cartItems.isEmpty()) {
-
-            throw new EmptyCartException(
-                    "Shopping cart is empty");
-        }
-
-        List<CartItem> sortedCartItems =
-                new ArrayList<>(cartItems);
-
-        sortedCartItems.sort(
-                Comparator.comparing(
-                        item -> item.getProduct().getId()));
-
-        List<OrderItem> orderItems = new ArrayList<>();
-
-        for (CartItem cartItem : sortedCartItems) {
-
-            Long productId =
-                    cartItem.getProduct().getId();
-
-            Product product =
-                    findProductForCheckout(productId);
-
-            OrderItem orderItem =
-                    createOrderItemSnapshot(
-                            order,
-                            product,
-                            cartItem.getQuantity());
-
-            orderItems.add(orderItem);
-        }
-
-        return orderItems;
-    }
-    
-    private List<OrderItem> saveOrderItems(
-            List<OrderItem> orderItems) {
-
-        return orderItemRepository
-                .saveAllAndFlush(orderItems);
-    }
-    
     private Order findOrderOrThrow(Long orderId) {
 
         return orderRepository.findById(orderId)
@@ -476,7 +417,12 @@ public class OrderService {
                         new OrderNotFoundException(
                                 "Order not found"));
     }
-    
+
+
+    // ==========================================
+    // 14. FIND CUSTOMER-OWNED ORDER
+    // ==========================================
+
     private Order findOwnedOrder(
             Long orderId,
             Long customerId) {
@@ -489,7 +435,12 @@ public class OrderService {
                         new OrderNotFoundException(
                                 "Order not found"));
     }
-    
+
+
+    // ==========================================
+    // 15. FIND ORDER WITH DATABASE LOCK
+    // ==========================================
+
     private Order findOrderForUpdate(Long orderId) {
 
         return orderRepository
@@ -498,7 +449,12 @@ public class OrderService {
                         new OrderNotFoundException(
                                 "Order not found"));
     }
-    
+
+
+    // ==========================================
+    // 16. FIND CUSTOMER ORDER WITH LOCK
+    // ==========================================
+
     private Order findOwnedOrderForUpdate(
             Long orderId,
             Long customerId) {
@@ -511,7 +467,12 @@ public class OrderService {
                         new OrderNotFoundException(
                                 "Order not found"));
     }
-    
+
+
+    // ==========================================
+    // 17. GENERATE ORDER NUMBER
+    // ==========================================
+
     private String generateOrderNumber() {
 
         String date = LocalDate.now()
@@ -524,11 +485,17 @@ public class OrderService {
 
         return "ORD-" + date + "-" + uniqueId;
     }
-    
+
+
+    // ==========================================
+    // 18. VALIDATE CHECKOUT REQUEST
+    // ==========================================
+
     private void validateCheckoutRequest(
             CheckoutRequest request) {
 
         if (request == null) {
+
             throw new IllegalArgumentException(
                     "Checkout request is required");
         }
@@ -541,23 +508,65 @@ public class OrderService {
         }
 
         if (request.getPaymentMethod() == null) {
+
             throw new InvalidPaymentMethodException(
                     "Payment method is required");
         }
 
-        String idempotencyKey = request.getIdempotencyKey();
+        String idempotencyKey =
+                request.getIdempotencyKey();
 
         if (idempotencyKey == null
                 || idempotencyKey.isBlank()
                 || idempotencyKey.length() < 16
                 || idempotencyKey.length() > 100
-                || !idempotencyKey.equals(idempotencyKey.trim())) {
+                || !idempotencyKey.equals(
+                        idempotencyKey.trim())) {
 
             throw new IllegalArgumentException(
                     "Invalid idempotency key");
         }
+
+        normalizeCouponCode(request.getCouponCode());
     }
-    
+
+
+    // ==========================================
+    // 19. VALIDATE IDEMPOTENCY REQUEST
+    // ==========================================
+
+    private void validateIdempotencyRequest(
+            Order existingOrder,
+            CheckoutRequest request) {
+
+        boolean sameAddress = Objects.equals(
+                existingOrder.getCheckoutAddressId(),
+                request.getAddressId());
+
+        boolean samePaymentMethod =
+                existingOrder.getPaymentMethod()
+                        == request.getPaymentMethod();
+
+        boolean sameCoupon = Objects.equals(
+                existingOrder.getCouponCode(),
+                normalizeCouponCode(
+                        request.getCouponCode()));
+
+        if (!sameAddress
+                || !samePaymentMethod
+                || !sameCoupon) {
+
+            throw new IdempotencyConflictException(
+                    "Idempotency key already used with "
+                            + "different checkout parameters");
+        }
+    }
+
+
+    // ==========================================
+    // 20. FIND CART FOR CHECKOUT
+    // ==========================================
+
     private Cart findCartForCheckout(Long customerId) {
 
         return cartRepository
@@ -566,7 +575,12 @@ public class OrderService {
                         new EmptyCartException(
                                 "Shopping cart is empty"));
     }
-    
+
+
+    // ==========================================
+    // 21. GET CART ITEMS
+    // ==========================================
+
     private List<CartItem> getCartItemsForCheckout(
             Long cartId) {
 
@@ -574,6 +588,7 @@ public class OrderService {
                 .findByCartIdOrderByIdAsc(cartId);
 
         if (cartItems.isEmpty()) {
+
             throw new EmptyCartException(
                     "Shopping cart is empty");
         }
@@ -581,6 +596,7 @@ public class OrderService {
         for (CartItem cartItem : cartItems) {
 
             if (cartItem.getQuantity() <= 0) {
+
                 throw new IllegalArgumentException(
                         "Cart contains an invalid product quantity");
             }
@@ -588,7 +604,12 @@ public class OrderService {
 
         return cartItems;
     }
-    
+
+
+    // ==========================================
+    // 22. FIND SHIPPING ADDRESS
+    // ==========================================
+
     private Address findShippingAddress(
             Long addressId,
             Long customerId) {
@@ -601,12 +622,17 @@ public class OrderService {
                         new AddressNotFoundException(
                                 "Shipping address not found"));
     }
-    
-    
+
+
+    // ==========================================
+    // 23. VALIDATE PAYMENT METHOD
+    // ==========================================
+
     private void validatePaymentMethod(
             PaymentMethod paymentMethod) {
 
         if (paymentMethod == null) {
+
             throw new InvalidPaymentMethodException(
                     "Payment method is required");
         }
@@ -614,16 +640,22 @@ public class OrderService {
         switch (paymentMethod) {
 
             case CREDIT_CARD, DEBIT_CARD -> {
-                // Supported for initial checkout
+
+                // Supported payment methods.
             }
 
             default -> throw new InvalidPaymentMethodException(
                     "Selected payment method is not supported");
         }
     }
-    
-    
-    private Product findProductForCheckout(Long productId) {
+
+
+    // ==========================================
+    // 24. FIND PRODUCT FOR CHECKOUT
+    // ==========================================
+
+    private Product findProductForCheckout(
+            Long productId) {
 
         Product product = productRepository
                 .findByIdAndDeletedFalseForUpdate(productId)
@@ -653,7 +685,12 @@ public class OrderService {
 
         return product;
     }
-    
+
+
+    // ==========================================
+    // 25. CREATE INITIAL ORDER
+    // ==========================================
+
     private Order createInitialOrder(
             Customer customer,
             CheckoutRequest request) {
@@ -670,7 +707,8 @@ public class OrderService {
         order.setCustomerLastName(
                 customer.getLastName());
 
-        order.setCustomerEmail(customer.getEmail());
+        order.setCustomerEmail(
+                customer.getEmail());
 
         order.setIdempotencyKey(
                 request.getIdempotencyKey());
@@ -691,12 +729,172 @@ public class OrderService {
 
         return order;
     }
-    
+
+
+    // ==========================================
+    // 26. CREATE ORDER ITEM SNAPSHOT
+    // ==========================================
+
+    private OrderItem createOrderItemSnapshot(
+            Order order,
+            Product product,
+            int quantity) {
+
+        if (quantity <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Product quantity must be positive");
+        }
+
+        BigDecimal unitPrice =
+                normalizeMoney(product.getPrice());
+
+        BigDecimal subtotal =
+                calculateItemSubtotal(
+                        unitPrice,
+                        quantity);
+
+        OrderItem orderItem = new OrderItem();
+
+        orderItem.setOrder(order);
+
+        orderItem.setProduct(product);
+
+        orderItem.setProductName(product.getName());
+
+        orderItem.setSku(product.getSku());
+
+        orderItem.setImageUrl(product.getImageUrl());
+
+        orderItem.setUnitPrice(unitPrice);
+
+        orderItem.setQuantity(quantity);
+
+        orderItem.setSubtotal(subtotal);
+
+        return orderItem;
+    }
+
+
+    // ==========================================
+    // 27. PREPARE ORDER ITEMS
+    // ==========================================
+
+    private List<OrderItem> prepareOrderItems(
+            Order order,
+            List<CartItem> cartItems) {
+
+        if (cartItems == null || cartItems.isEmpty()) {
+
+            throw new EmptyCartException(
+                    "Shopping cart is empty");
+        }
+
+        List<CartItem> sortedCartItems =
+                new ArrayList<>(cartItems);
+
+        sortedCartItems.sort(
+                Comparator.comparing(
+                        item -> item.getProduct().getId()));
+
+        List<OrderItem> orderItems =
+                new ArrayList<>();
+
+        for (CartItem cartItem : sortedCartItems) {
+
+            Long productId =
+                    cartItem.getProduct().getId();
+
+            Product product =
+                    findProductForCheckout(productId);
+
+            OrderItem orderItem =
+                    createOrderItemSnapshot(
+                            order,
+                            product,
+                            cartItem.getQuantity());
+
+            orderItems.add(orderItem);
+        }
+
+        return orderItems;
+    }
+
+
+    // ==========================================
+    // 28. SAVE ORDER ITEMS
+    // ==========================================
+
+    private List<OrderItem> saveOrderItems(
+            List<OrderItem> orderItems) {
+
+        return orderItemRepository
+                .saveAllAndFlush(orderItems);
+    }
+
+
+    // ==========================================
+    // 29. CREATE SHIPPING ADDRESS SNAPSHOT
+    // ==========================================
+
+    private OrderAddress createShippingAddressSnapshot(
+            Order order,
+            Address address) {
+
+        OrderAddress orderAddress =
+                new OrderAddress();
+
+        orderAddress.setOrder(order);
+
+        orderAddress.setFullName(
+                address.getFullName());
+
+        orderAddress.setPhone(
+                address.getPhone());
+
+        orderAddress.setAddressLine1(
+                address.getAddressLine1());
+
+        orderAddress.setAddressLine2(
+                address.getAddressLine2());
+
+        orderAddress.setCity(
+                address.getCity());
+
+        orderAddress.setState(
+                address.getState());
+
+        orderAddress.setPostalCode(
+                address.getPostalCode());
+
+        orderAddress.setCountry(
+                address.getCountry());
+
+        return orderAddress;
+    }
+
+
+    // ==========================================
+    // 30. SAVE SHIPPING ADDRESS
+    // ==========================================
+
+    private OrderAddress saveShippingAddress(
+            OrderAddress orderAddress) {
+
+        return orderAddressRepository
+                .saveAndFlush(orderAddress);
+    }
+
+
+    // ==========================================
+    // 31. RESERVE INVENTORY
+    // ==========================================
+
     private void reserveInventoryForOrder(
             List<OrderItem> orderItems) {
 
-        LocalDateTime expiresAt = LocalDateTime.now()
-                .plusMinutes(
+        LocalDateTime expiresAt =
+                LocalDateTime.now().plusMinutes(
                         RESERVATION_EXPIRATION_MINUTES);
 
         List<StockReservation> reservations =
@@ -714,15 +912,12 @@ public class OrderService {
             Long productId =
                     orderItem.getProduct().getId();
 
-            int quantity = orderItem.getQuantity();
-
-            // Reserve stock using existing InventoryService.
+            int quantity =
+                    orderItem.getQuantity();
 
             inventoryService.reserveStock(
                     productId,
                     quantity);
-
-            // Create order-specific reservation record.
 
             StockReservation reservation =
                     new StockReservation();
@@ -742,7 +937,12 @@ public class OrderService {
         stockReservationRepository
                 .saveAllAndFlush(reservations);
     }
-    
+
+
+    // ==========================================
+    // 32. CLEAR CART AFTER CHECKOUT
+    // ==========================================
+
     private void clearCartAfterCheckout(Cart cart) {
 
         cartItemRepository.deleteByCartId(
@@ -754,22 +954,30 @@ public class OrderService {
 
         cartRepository.saveAndFlush(cart);
     }
-    
+
+
+    // ==========================================
+    // 33. CHECKOUT WITH OPTIONAL COUPON
+    // ==========================================
+
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
     @Transactional
     public OrderResponse checkout(
             String email,
             CheckoutRequest request) {
 
-        // 1. Validate checkout request.
+        // Validate checkout request.
 
         validateCheckoutRequest(request);
 
-        // 2. Authenticate and lock customer.
+        // Authenticate and lock customer.
 
         Customer customer =
                 getCustomerForUpdate(email);
 
-        // 3. Check for an existing checkout attempt.
+        // Check for existing checkout attempt.
 
         Optional<Order> existingOrder =
                 orderRepository
@@ -788,104 +996,125 @@ public class OrderService {
             return mapToOrderResponse(order);
         }
 
-        // 4. Validate payment method.
+        // Validate payment method.
 
         validatePaymentMethod(
                 request.getPaymentMethod());
 
-        // 5. Retrieve customer shopping cart.
+        // Retrieve customer shopping cart.
 
         Cart cart = findCartForCheckout(
                 customer.getId());
 
-        // 6. Retrieve and validate cart items.
+        // Retrieve cart items.
 
         List<CartItem> cartItems =
                 getCartItemsForCheckout(
                         cart.getId());
 
-        // 7. Validate shipping address ownership.
+        // Validate shipping address ownership.
 
         Address shippingAddress =
                 findShippingAddress(
                         request.getAddressId(),
                         customer.getId());
 
-        // 8. Prepare initial order.
+        // Prepare initial order.
 
         Order order = createInitialOrder(
                 customer,
                 request);
 
-        // 9. Prepare historical order item snapshots.
+        // Prepare order item snapshots.
 
         List<OrderItem> orderItems =
                 prepareOrderItems(
                         order,
                         cartItems);
 
-        // 10. Calculate complete order pricing.
+        // Calculate subtotal.
+
+        BigDecimal subtotal =
+                calculateSubtotal(orderItems);
+
+        // Normalize optional coupon code.
+
+        String couponCode =
+                normalizeCouponCode(
+                        request.getCouponCode());
+
+        // Validate and lock coupon.
+
+        CouponPreparation couponPreparation =
+                null;
+
+        if (couponCode != null) {
+
+            couponPreparation =
+                    couponUsageService
+                            .prepareCouponForCheckout(
+                                    couponCode,
+                                    customer.getId(),
+                                    subtotal);
+        }
+
+        // Apply order pricing.
 
         applyOrderPricing(
                 order,
                 orderItems,
-                shippingAddress);
+                shippingAddress,
+                couponPreparation);
 
-        // 11. Persist parent order.
+        // Persist parent order.
 
         Order savedOrder =
                 orderRepository.saveAndFlush(order);
 
-        // 12. Persist order items.
+        // Persist order items.
 
         List<OrderItem> savedOrderItems =
                 saveOrderItems(orderItems);
 
-        // 13. Create shipping address snapshot.
+        // Create shipping address snapshot.
 
         OrderAddress orderAddress =
                 createShippingAddressSnapshot(
                         savedOrder,
                         shippingAddress);
 
-        // 14. Persist shipping address.
+        // Persist shipping address.
 
         saveShippingAddress(orderAddress);
 
-        // 15. Reserve inventory.
+        // Reserve inventory.
 
         reserveInventoryForOrder(
                 savedOrderItems);
 
-        // 16. Clear customer shopping cart.
+        // Reserve coupon usage.
+
+        if (couponPreparation != null) {
+
+            couponUsageService.reserveCoupon(
+                    savedOrder,
+                    couponPreparation);
+        }
+
+        // Clear shopping cart.
 
         clearCartAfterCheckout(cart);
 
-        // 17. Return complete order response.
+        // Return complete order response.
 
         return mapToOrderResponse(savedOrder);
     }
-    
-    private void validateIdempotencyRequest(
-            Order existingOrder,
-            CheckoutRequest request) {
 
-        boolean sameAddress = request.getAddressId()
-                .equals(existingOrder.getCheckoutAddressId());
 
-        boolean samePaymentMethod =
-                existingOrder.getPaymentMethod()
-                        == request.getPaymentMethod();
+    // ==========================================
+    // 34. MAP ORDER ITEM RESPONSE
+    // ==========================================
 
-        if (!sameAddress || !samePaymentMethod) {
-
-            throw new IdempotencyConflictException(
-                    "Idempotency key already used with "
-                            + "different checkout parameters");
-        }
-    }
-    
-    
     private OrderItemResponse mapToOrderItemResponse(
             OrderItem orderItem) {
 
@@ -900,32 +1129,46 @@ public class OrderService {
         response.setProductName(
                 orderItem.getProductName());
 
-        response.setSku(orderItem.getSku());
+        response.setSku(
+                orderItem.getSku());
 
-        response.setImageUrl(orderItem.getImageUrl());
+        response.setImageUrl(
+                orderItem.getImageUrl());
 
-        response.setUnitPrice(orderItem.getUnitPrice());
+        response.setUnitPrice(
+                orderItem.getUnitPrice());
 
-        response.setQuantity(orderItem.getQuantity());
+        response.setQuantity(
+                orderItem.getQuantity());
 
-        response.setSubtotal(orderItem.getSubtotal());
+        response.setSubtotal(
+                orderItem.getSubtotal());
 
-        response.setCreatedAt(orderItem.getCreatedAt());
+        response.setCreatedAt(
+                orderItem.getCreatedAt());
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 35. MAP SHIPPING ADDRESS RESPONSE
+    // ==========================================
+
     private OrderAddressResponse mapToOrderAddressResponse(
             OrderAddress orderAddress) {
 
         OrderAddressResponse response =
                 new OrderAddressResponse();
 
-        response.setId(orderAddress.getId());
+        response.setId(
+                orderAddress.getId());
 
-        response.setFullName(orderAddress.getFullName());
+        response.setFullName(
+                orderAddress.getFullName());
 
-        response.setPhone(orderAddress.getPhone());
+        response.setPhone(
+                orderAddress.getPhone());
 
         response.setAddressLine1(
                 orderAddress.getAddressLine1());
@@ -933,21 +1176,29 @@ public class OrderService {
         response.setAddressLine2(
                 orderAddress.getAddressLine2());
 
-        response.setCity(orderAddress.getCity());
+        response.setCity(
+                orderAddress.getCity());
 
-        response.setState(orderAddress.getState());
+        response.setState(
+                orderAddress.getState());
 
         response.setPostalCode(
                 orderAddress.getPostalCode());
 
-        response.setCountry(orderAddress.getCountry());
+        response.setCountry(
+                orderAddress.getCountry());
 
         response.setCreatedAt(
                 orderAddress.getCreatedAt());
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 36. CHECK CANCELLATION ELIGIBILITY
+    // ==========================================
+
     private boolean isCancellationAllowed(Order order) {
 
         if (order.getOrderStatus()
@@ -961,116 +1212,14 @@ public class OrderService {
                 || order.getPaymentStatus()
                         == PaymentStatus.FAILED;
     }
-    
-    private void validateOrderForCancellation(Order order) {
 
-        OrderStatus orderStatus = order.getOrderStatus();
 
-        if (orderStatus == OrderStatus.SHIPPED
-                || orderStatus == OrderStatus.OUT_FOR_DELIVERY
-                || orderStatus == OrderStatus.DELIVERED) {
+    // ==========================================
+    // 37. MAP COMPLETE ORDER RESPONSE
+    // ==========================================
 
-            throw new OrderCancellationException(
-                    "Order cannot be cancelled after shipment");
-        }
-
-        if (order.getPaymentStatus()
-                == PaymentStatus.SUCCESS) {
-
-            throw new OrderCancellationException(
-                    "Paid order cancellation requires refund processing");
-        }
-
-        if (!isCancellationAllowed(order)) {
-
-            throw new OrderCancellationException(
-                    "Order is not eligible for cancellation");
-        }
-    }
-    
-    private void markOrderAsCancelled(
-            Order order,
-            String reason) {
-
-        order.setOrderStatus(OrderStatus.CANCELLED);
-
-        if (order.getPaymentStatus()
-                == PaymentStatus.INITIATED) {
-
-            order.setPaymentStatus(
-                    PaymentStatus.CANCELLED);
-        }
-
-        order.setCancellationReason(reason.trim());
-
-        order.setCancelledAt(LocalDateTime.now());
-    }
-    
-    @PreAuthorize("hasRole('CUSTOMER')")
-    @Transactional
-    public OrderResponse cancelCustomerOrder(
-            String email,
-            Long orderId,
-            CancelOrderRequest request) {
-
-        // 1. Validate order ID.
-
-        if (orderId == null || orderId <= 0) {
-
-            throw new IllegalArgumentException(
-                    "Valid order ID is required");
-        }
-
-        // 2. Validate cancellation request.
-
-        validateCancellationRequest(request);
-
-        // 3. Retrieve authenticated customer.
-
-        Customer customer = getCustomerForUpdate(email);
-
-        // 4. Retrieve and lock customer-owned order.
-
-        Order order = findOwnedOrderForUpdate(
-                orderId,
-                customer.getId());
-
-        // 5. Prevent duplicate cancellation.
-
-        if (order.getOrderStatus()
-                == OrderStatus.CANCELLED) {
-
-            return mapToOrderResponse(order);
-        }
-
-        // 6. Validate cancellation eligibility.
-
-        validateOrderForCancellation(order);
-
-        // 7. Retrieve cancellation reason.
-
-        String reason =
-                request.getCancellationReason().trim();
-
-        // 8. Release reserved inventory.
-
-        releaseInventoryForOrder(order, reason);
-
-        // 9. Update order cancellation information.
-
-        markOrderAsCancelled(order, reason);
-
-        // 10. Persist updated order.
-
-        Order cancelledOrder =
-                orderRepository.saveAndFlush(order);
-
-        // 11. Return complete order response.
-
-        return mapToOrderResponse(cancelledOrder);
-    }
-    
-    private OrderResponse mapToOrderResponse(Order order) {
+    private OrderResponse mapToOrderResponse(
+            Order order) {
 
         List<OrderItem> orderItems =
                 orderItemRepository
@@ -1089,20 +1238,23 @@ public class OrderService {
                                 new IllegalStateException(
                                         "Order shipping address is missing"));
 
-        long totalQuantity = orderItems.stream()
-                .mapToLong(OrderItem::getQuantity)
-                .sum();
+        long totalQuantity =
+                orderItems.stream()
+                        .mapToLong(OrderItem::getQuantity)
+                        .sum();
 
-        OrderResponse response = new OrderResponse();
+        OrderResponse response =
+                new OrderResponse();
 
-        // Order information
+        // Order information.
 
-        response.setId(order.getId());
+        response.setId(
+                order.getId());
 
         response.setOrderNumber(
                 order.getOrderNumber());
 
-        // Customer information
+        // Customer information.
 
         response.setCustomerId(
                 order.getCustomer().getId());
@@ -1116,22 +1268,28 @@ public class OrderService {
         response.setCustomerEmail(
                 order.getCustomerEmail());
 
-        // Order items
+        // Order items.
 
         response.setItems(itemResponses);
 
-        response.setTotalItems(itemResponses.size());
+        response.setTotalItems(
+                itemResponses.size());
 
-        response.setTotalQuantity(totalQuantity);
+        response.setTotalQuantity(
+                totalQuantity);
 
-        // Shipping address
+        // Shipping address.
 
         response.setShippingAddress(
                 mapToOrderAddressResponse(orderAddress));
 
-        // Pricing information
+        // Pricing information.
 
-        response.setSubtotal(order.getSubtotal());
+        response.setSubtotal(
+                order.getSubtotal());
+
+        response.setCouponCode(
+                order.getCouponCode());
 
         response.setDiscountAmount(
                 order.getDiscountAmount());
@@ -1139,21 +1297,27 @@ public class OrderService {
         response.setShippingCharge(
                 order.getShippingCharge());
 
-        response.setTaxAmount(order.getTaxAmount());
+        response.setTaxAmount(
+                order.getTaxAmount());
 
-        response.setTotalAmount(order.getTotalAmount());
+        response.setTotalAmount(
+                order.getTotalAmount());
 
-        response.setCurrency(order.getCurrency());
+        response.setCurrency(
+                order.getCurrency());
 
-        // Order and payment status
+        // Order and payment information.
 
-        response.setOrderStatus(order.getOrderStatus());
+        response.setOrderStatus(
+                order.getOrderStatus());
 
-        response.setPaymentStatus(order.getPaymentStatus());
+        response.setPaymentStatus(
+                order.getPaymentStatus());
 
-        response.setPaymentMethod(order.getPaymentMethod());
+        response.setPaymentMethod(
+                order.getPaymentMethod());
 
-        // Cancellation information
+        // Cancellation information.
 
         response.setCancellationAllowed(
                 isCancellationAllowed(order));
@@ -1161,32 +1325,45 @@ public class OrderService {
         response.setCancellationReason(
                 order.getCancellationReason());
 
-        response.setCancelledAt(order.getCancelledAt());
+        response.setCancelledAt(
+                order.getCancelledAt());
 
-        // Order tracking timestamps
+        // Order lifecycle timestamps.
 
-        response.setPlacedAt(order.getPlacedAt());
+        response.setPlacedAt(
+                order.getPlacedAt());
 
-        response.setConfirmedAt(order.getConfirmedAt());
+        response.setConfirmedAt(
+                order.getConfirmedAt());
 
-        response.setProcessingAt(order.getProcessingAt());
+        response.setProcessingAt(
+                order.getProcessingAt());
 
-        response.setShippedAt(order.getShippedAt());
+        response.setShippedAt(
+                order.getShippedAt());
 
         response.setOutForDeliveryAt(
                 order.getOutForDeliveryAt());
 
-        response.setDeliveredAt(order.getDeliveredAt());
+        response.setDeliveredAt(
+                order.getDeliveredAt());
 
-        // Audit timestamps
+        // Audit timestamps.
 
-        response.setCreatedAt(order.getCreatedAt());
+        response.setCreatedAt(
+                order.getCreatedAt());
 
-        response.setUpdatedAt(order.getUpdatedAt());
+        response.setUpdatedAt(
+                order.getUpdatedAt());
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 38. GET STOCK RESERVATIONS WITH LOCK
+    // ==========================================
+
     private List<StockReservation> getReservationsForUpdate(
             Long orderId) {
 
@@ -1206,7 +1383,12 @@ public class OrderService {
 
         return reservations;
     }
-    
+
+
+    // ==========================================
+    // 39. CHECK RESERVATION EXPIRATION
+    // ==========================================
+
     private boolean isReservationExpired(
             StockReservation reservation,
             LocalDateTime currentTime) {
@@ -1214,10 +1396,14 @@ public class OrderService {
         return !reservation.getExpiresAt()
                 .isAfter(currentTime);
     }
-    
+
+
+    // ==========================================
+    // 40. VALIDATE RESERVATION CONFIRMATION
+    // ==========================================
+
     private void validateReservationForConfirmation(
-            StockReservation reservation,
-            LocalDateTime currentTime) {
+            StockReservation reservation) {
 
         if (reservation.getReservationStatus()
                 == ReservationStatus.CONFIRMED) {
@@ -1232,30 +1418,33 @@ public class OrderService {
                     "Only reserved stock can be confirmed");
         }
 
-        if (isReservationExpired(
-                reservation,
-                currentTime)) {
-
-            throw new InvalidReservationStatusException(
-                    "Stock reservation has expired");
-        }
+        // Verified successful payments may confirm stock
+        // that remains reserved after its deadline.
+        // Released stock cannot be confirmed.
     }
-    
+
+
+    // ==========================================
+    // 41. CONFIRM RESERVED INVENTORY
+    // ==========================================
+
     private void confirmInventoryForOrder(Order order) {
 
         List<StockReservation> reservations =
                 getReservationsForUpdate(order.getId());
 
-        LocalDateTime currentTime = LocalDateTime.now();
+        LocalDateTime currentTime =
+                LocalDateTime.now();
 
-        // Validate all reservations before modifying inventory.
+        // Validate all reservations first.
 
         for (StockReservation reservation : reservations) {
 
             validateReservationForConfirmation(
-                    reservation,
-                    currentTime);
+                    reservation);
         }
+
+        // Confirm each stock reservation.
 
         for (StockReservation reservation : reservations) {
 
@@ -1270,9 +1459,8 @@ public class OrderService {
                     .getProduct()
                     .getId();
 
-            int quantity = reservation.getQuantity();
-
-            // Deduct physical and reserved inventory.
+            int quantity =
+                    reservation.getQuantity();
 
             inventoryService.confirmStock(
                     productId,
@@ -1281,13 +1469,19 @@ public class OrderService {
             reservation.setReservationStatus(
                     ReservationStatus.CONFIRMED);
 
-            reservation.setConfirmedAt(currentTime);
+            reservation.setConfirmedAt(
+                    currentTime);
         }
 
         stockReservationRepository
                 .saveAllAndFlush(reservations);
     }
-    
+
+
+    // ==========================================
+    // 42. VALIDATE RESERVATION RELEASE
+    // ==========================================
+
     private void validateReservationForRelease(
             StockReservation reservation) {
 
@@ -1304,7 +1498,12 @@ public class OrderService {
                     "Only reserved stock can be released");
         }
     }
-    
+
+
+    // ==========================================
+    // 43. RELEASE RESERVED INVENTORY
+    // ==========================================
+
     private void releaseInventoryForOrder(
             Order order,
             String reason) {
@@ -1320,14 +1519,18 @@ public class OrderService {
         List<StockReservation> reservations =
                 getReservationsForUpdate(order.getId());
 
-        LocalDateTime currentTime = LocalDateTime.now();
+        LocalDateTime currentTime =
+                LocalDateTime.now();
 
-        // Validate all reservations before releasing stock.
+        // Validate all reservations first.
 
         for (StockReservation reservation : reservations) {
 
-            validateReservationForRelease(reservation);
+            validateReservationForRelease(
+                    reservation);
         }
+
+        // Release each stock reservation.
 
         for (StockReservation reservation : reservations) {
 
@@ -1342,9 +1545,8 @@ public class OrderService {
                     .getProduct()
                     .getId();
 
-            int quantity = reservation.getQuantity();
-
-            // Release reserved inventory.
+            int quantity =
+                    reservation.getQuantity();
 
             inventoryService.releaseStock(
                     productId,
@@ -1353,32 +1555,83 @@ public class OrderService {
             reservation.setReservationStatus(
                     ReservationStatus.RELEASED);
 
-            reservation.setReleasedAt(currentTime);
+            reservation.setReleasedAt(
+                    currentTime);
 
-            reservation.setReleaseReason(reason.trim());
+            reservation.setReleaseReason(
+                    reason.trim());
         }
 
         stockReservationRepository
                 .saveAllAndFlush(reservations);
     }
-    
+
+
+    // ==========================================
+    // 44. CHECK EXPIRED RESERVATIONS
+    // ==========================================
+
     private boolean hasExpiredReservations(Order order) {
 
         List<StockReservation> reservations =
                 getReservationsForUpdate(order.getId());
 
-        LocalDateTime currentTime = LocalDateTime.now();
+        LocalDateTime currentTime =
+                LocalDateTime.now();
 
         return reservations.stream()
                 .anyMatch(reservation ->
+
                         reservation.getReservationStatus()
                                 == ReservationStatus.RESERVED
+
                         && isReservationExpired(
                                 reservation,
                                 currentTime));
     }
-    
-    
+
+
+    // ==========================================
+    // 45. REDEEM COUPON
+    // ==========================================
+
+    private void redeemCouponForOrder(Order order) {
+
+        if (order.getCouponCode() == null) {
+
+            return;
+        }
+
+        couponUsageService.redeemCoupon(order);
+    }
+
+
+    // ==========================================
+    // 46. RELEASE COUPON
+    // ==========================================
+
+    private void releaseCouponForOrder(
+            Order order,
+            String reason) {
+
+        if (order.getCouponCode() == null) {
+
+            return;
+        }
+
+        couponUsageService.releaseCoupon(
+                order,
+                reason);
+    }
+
+
+    // ==========================================
+    // 47. GET CUSTOMER ORDER HISTORY
+    // ==========================================
+
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> getCustomerOrders(
             String email,
@@ -1388,7 +1641,8 @@ public class OrderService {
             String sortBy,
             String sortDirection) {
 
-        Customer customer = getCustomerByEmail(email);
+        Customer customer =
+                getCustomerByEmail(email);
 
         Pageable pageable =
                 OrderPagination.createPageable(
@@ -1419,7 +1673,15 @@ public class OrderService {
 
         return new PageResponse<>(responsePage);
     }
-    
+
+
+    // ==========================================
+    // 48. GET CUSTOMER ORDER BY ID
+    // ==========================================
+
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
     @Transactional(readOnly = true)
     public OrderResponse getCustomerOrderById(
             String email,
@@ -1431,7 +1693,8 @@ public class OrderService {
                     "Valid order ID is required");
         }
 
-        Customer customer = getCustomerByEmail(email);
+        Customer customer =
+                getCustomerByEmail(email);
 
         Order order = findOwnedOrder(
                 orderId,
@@ -1439,7 +1702,12 @@ public class OrderService {
 
         return mapToOrderResponse(order);
     }
-    
+
+
+    // ==========================================
+    // 49. GET ALL ORDERS
+    // ==========================================
+
     @PreAuthorize("hasAnyRole('ADMIN', 'OPERATIONS')")
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> getAllOrders(
@@ -1491,7 +1759,12 @@ public class OrderService {
 
         return new PageResponse<>(responsePage);
     }
-    
+
+
+    // ==========================================
+    // 50. GET ADMIN ORDER BY ID
+    // ==========================================
+
     @PreAuthorize("hasAnyRole('ADMIN', 'OPERATIONS')")
     @Transactional(readOnly = true)
     public OrderResponse getOrderById(Long orderId) {
@@ -1502,11 +1775,17 @@ public class OrderService {
                     "Valid order ID is required");
         }
 
-        Order order = findOrderOrThrow(orderId);
+        Order order =
+                findOrderOrThrow(orderId);
 
         return mapToOrderResponse(order);
     }
-    
+
+
+    // ==========================================
+    // 51. VALIDATE CANCELLATION REQUEST
+    // ==========================================
+
     private void validateCancellationRequest(
             CancelOrderRequest request) {
 
@@ -1516,7 +1795,8 @@ public class OrderService {
                     "Cancellation request is required");
         }
 
-        String reason = request.getCancellationReason();
+        String reason =
+                request.getCancellationReason();
 
         if (reason == null || reason.isBlank()) {
 
@@ -1530,7 +1810,193 @@ public class OrderService {
                     "Cancellation reason must not exceed 500 characters");
         }
     }
-    
+
+
+    // ==========================================
+    // 52. VALIDATE ORDER CANCELLATION
+    // ==========================================
+
+    private void validateOrderForCancellation(
+            Order order) {
+
+        OrderStatus orderStatus =
+                order.getOrderStatus();
+
+        if (orderStatus == OrderStatus.SHIPPED
+                || orderStatus == OrderStatus.OUT_FOR_DELIVERY
+                || orderStatus == OrderStatus.DELIVERED) {
+
+            throw new OrderCancellationException(
+                    "Order cannot be cancelled after shipment");
+        }
+
+        if (order.getPaymentStatus()
+                == PaymentStatus.SUCCESS
+
+                || order.getPaymentStatus()
+                == PaymentStatus.REFUNDED) {
+
+            throw new OrderCancellationException(
+                    "Paid order cancellation requires refund processing");
+        }
+
+        if (!isCancellationAllowed(order)) {
+
+            throw new OrderCancellationException(
+                    "Order is not eligible for cancellation");
+        }
+    }
+
+
+    // ==========================================
+    // 53. VALIDATE PAYMENT BEFORE CANCELLATION
+    // ==========================================
+
+    private void validatePaymentBeforeCancellation(
+            Order order) {
+
+        var existingPayment = paymentRepository
+                .findByOrderIdForUpdate(order.getId());
+
+        // No payment has been initiated.
+
+        if (existingPayment.isEmpty()) {
+
+            return;
+        }
+
+        var payment = existingPayment.get();
+
+        // Gateway has confirmed cancellation.
+
+        if (payment.getPaymentStatus()
+                == PaymentStatus.CANCELLED) {
+
+            return;
+        }
+
+        // Paid orders require a refund workflow.
+
+        if (payment.getPaymentStatus()
+                == PaymentStatus.SUCCESS
+
+                || payment.getPaymentStatus()
+                == PaymentStatus.REFUNDED) {
+
+            throw new OrderCancellationException(
+                    "Paid orders require a refund workflow");
+        }
+
+        // Payment outcome remains unresolved.
+
+        throw new OrderCancellationException(
+                "Payment must be reconciled before cancelling order");
+    }
+
+
+    // ==========================================
+    // 54. MARK ORDER AS CANCELLED
+    // ==========================================
+
+    private void markOrderAsCancelled(
+            Order order,
+            String reason) {
+
+        order.setOrderStatus(
+                OrderStatus.CANCELLED);
+
+        if (order.getPaymentStatus()
+                == PaymentStatus.INITIATED) {
+
+            order.setPaymentStatus(
+                    PaymentStatus.CANCELLED);
+        }
+
+        order.setCancellationReason(
+                reason.trim());
+
+        order.setCancelledAt(
+                LocalDateTime.now());
+    }
+
+
+    // ==========================================
+    // 55. CANCEL CUSTOMER ORDER
+    // ==========================================
+
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
+    @Transactional
+    public OrderResponse cancelCustomerOrder(
+            String email,
+            Long orderId,
+            CancelOrderRequest request) {
+
+        if (orderId == null || orderId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Invalid order ID");
+        }
+
+        validateCancellationRequest(request);
+
+        Customer customer =
+                getCustomerForUpdate(email);
+
+        Order order =
+                findOwnedOrderForUpdate(
+                        orderId,
+                        customer.getId());
+
+        // Prevent duplicate cancellation.
+
+        if (order.getOrderStatus()
+                == OrderStatus.CANCELLED) {
+
+            return mapToOrderResponse(order);
+        }
+
+        // Validate cancellation eligibility.
+
+        validateOrderForCancellation(order);
+
+        // Validate payment outcome.
+
+        validatePaymentBeforeCancellation(order);
+
+        String reason =
+                request.getCancellationReason().trim();
+
+        // Release reserved inventory.
+
+        releaseInventoryForOrder(
+                order,
+                reason);
+
+        // Release reserved coupon.
+
+        releaseCouponForOrder(
+                order,
+                reason);
+
+        // Cancel order.
+
+        markOrderAsCancelled(
+                order,
+                reason);
+
+        Order savedOrder =
+                orderRepository.saveAndFlush(order);
+
+        return mapToOrderResponse(savedOrder);
+    }
+
+
+    // ==========================================
+    // 56. VALIDATE ORDER STATUS REQUEST
+    // ==========================================
+
     private void validateOrderStatusRequest(
             UpdateOrderStatusRequest request) {
 
@@ -1546,7 +2012,12 @@ public class OrderService {
                     "Order status is required");
         }
     }
-    
+
+
+    // ==========================================
+    // 57. VALIDATE ORDER STATUS TRANSITION
+    // ==========================================
+
     private void validateOrderStatusTransition(
             Order order,
             OrderStatus newStatus) {
@@ -1554,7 +2025,7 @@ public class OrderService {
         OrderStatus currentStatus =
                 order.getOrderStatus();
 
-        // Only successfully paid orders can be fulfilled.
+        // Only paid orders can be fulfilled.
 
         if (order.getPaymentStatus()
                 != PaymentStatus.SUCCESS) {
@@ -1562,8 +2033,6 @@ public class OrderService {
             throw new InvalidOrderStatusException(
                     "Order payment must be successful before fulfillment");
         }
-
-        // Validate the requested status transition.
 
         boolean validTransition = switch (currentStatus) {
 
@@ -1594,7 +2063,12 @@ public class OrderService {
                             + newStatus);
         }
     }
-    
+
+
+    // ==========================================
+    // 58. UPDATE ORDER STATUS TIMESTAMP
+    // ==========================================
+
     private void updateOrderStatusTimestamp(
             Order order,
             OrderStatus newStatus) {
@@ -1624,14 +2098,17 @@ public class OrderService {
                             + newStatus);
         }
     }
-    
+
+
+    // ==========================================
+    // 59. UPDATE ORDER STATUS
+    // ==========================================
+
     @PreAuthorize("hasAnyRole('ADMIN', 'OPERATIONS')")
     @Transactional
     public OrderResponse updateOrderStatus(
             Long orderId,
             UpdateOrderStatusRequest request) {
-
-        // 1. Validate order ID.
 
         if (orderId == null || orderId <= 0) {
 
@@ -1639,52 +2116,42 @@ public class OrderService {
                     "Valid order ID is required");
         }
 
-        // 2. Validate request.
-
         validateOrderStatusRequest(request);
 
-        // 3. Retrieve and lock order.
-
-        Order order = findOrderForUpdate(orderId);
-
-        // 4. Retrieve requested status.
+        Order order =
+                findOrderForUpdate(orderId);
 
         OrderStatus newStatus =
                 request.getOrderStatus();
 
-        // 5. Handle duplicate status requests.
+        // Prevent duplicate status updates.
 
         if (order.getOrderStatus() == newStatus) {
 
             return mapToOrderResponse(order);
         }
 
-        // 6. Validate status transition.
-
         validateOrderStatusTransition(
                 order,
                 newStatus);
 
-        // 7. Update order status.
-
         order.setOrderStatus(newStatus);
-
-        // 8. Update corresponding timestamp.
 
         updateOrderStatusTimestamp(
                 order,
                 newStatus);
 
-        // 9. Persist updated order.
-
         Order updatedOrder =
                 orderRepository.saveAndFlush(order);
 
-        // 10. Return complete order response.
-
         return mapToOrderResponse(updatedOrder);
     }
-    
+
+
+    // ==========================================
+    // 60. GET EXPIRED ORDER IDS
+    // ==========================================
+
     @Transactional(readOnly = true)
     public List<Long> getExpiredOrderIds() {
 
@@ -1697,6 +2164,11 @@ public class OrderService {
                                 EXPIRATION_BATCH_SIZE));
     }
 
+
+    // ==========================================
+    // 61. CHECK ORDER EXPIRATION ELIGIBILITY
+    // ==========================================
+
     private boolean isOrderEligibleForExpiration(
             Order order) {
 
@@ -1708,6 +2180,7 @@ public class OrderService {
 
         if (order.getPaymentStatus()
                 != PaymentStatus.INITIATED
+
                 && order.getPaymentStatus()
                 != PaymentStatus.FAILED) {
 
@@ -1716,45 +2189,214 @@ public class OrderService {
 
         return hasExpiredReservations(order);
     }
-    
+
+
+    // ==========================================
+    // 62. EXPIRE UNPAID ORDER
+    // ==========================================
+
     @Transactional
     public boolean expireOrder(Long orderId) {
-
-        // 1. Validate order ID.
 
         if (orderId == null || orderId <= 0) {
 
             throw new IllegalArgumentException(
-                    "Valid order ID is required");
+                    "Invalid order ID");
         }
 
-        // 2. Retrieve and lock order.
+        Order order =
+                findOrderForUpdate(orderId);
 
-        Order order = findOrderForUpdate(orderId);
+        // Verify payment before locking reservations.
 
-        // 3. Revalidate expiration eligibility.
+        var existingPayment = paymentRepository
+                .findByOrderIdForUpdate(order.getId());
+
+        if (existingPayment.isPresent()) {
+
+            var payment = existingPayment.get();
+
+            if (payment.getPaymentStatus()
+                    != PaymentStatus.CANCELLED) {
+
+                return false;
+            }
+        }
+
+        // Check expiration eligibility.
 
         if (!isOrderEligibleForExpiration(order)) {
 
             return false;
         }
 
-        // 4. Release reserved inventory.
+        // Release reserved inventory.
 
         releaseInventoryForOrder(
                 order,
                 EXPIRATION_REASON);
 
-        // 5. Mark order as cancelled.
+        // Release reserved coupon.
+
+        releaseCouponForOrder(
+                order,
+                EXPIRATION_REASON);
+
+        // Cancel expired order.
 
         markOrderAsCancelled(
                 order,
                 EXPIRATION_REASON);
 
-        // 6. Persist updated order.
-
         orderRepository.saveAndFlush(order);
 
         return true;
     }
+
+
+    // ==========================================
+    // 63. CONFIRM ORDER AFTER SUCCESSFUL PAYMENT
+    // ==========================================
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void confirmOrderAfterPayment(Long orderId) {
+
+        Order order =
+                findOrderForUpdate(orderId);
+
+        // Prevent duplicate confirmation.
+
+        if (order.getPaymentStatus()
+                == PaymentStatus.SUCCESS) {
+
+            return;
+        }
+
+        if (order.getOrderStatus()
+                != OrderStatus.PENDING_PAYMENT) {
+
+            throw new InvalidOrderStatusException(
+                    "Order is not awaiting payment");
+        }
+
+        if (order.getPaymentStatus()
+                != PaymentStatus.INITIATED
+
+                && order.getPaymentStatus()
+                != PaymentStatus.FAILED) {
+
+            throw new InvalidOrderStatusException(
+                    "Order payment status does not allow confirmation");
+        }
+
+        // Confirm reserved inventory.
+        // This method must only be called after
+        // verified successful gateway payment.
+
+        confirmInventoryForOrder(order);
+
+        // Redeem reserved coupon.
+
+        redeemCouponForOrder(order);
+
+        // Update payment status.
+
+        order.setPaymentStatus(
+                PaymentStatus.SUCCESS);
+
+        // Update order status.
+
+        order.setOrderStatus(
+                OrderStatus.PLACED);
+
+        order.setPlacedAt(
+                LocalDateTime.now());
+
+        orderRepository.saveAndFlush(order);
+    }
+
+
+    // ==========================================
+    // 64. CANCEL ORDER AFTER GATEWAY CANCELLATION
+    // ==========================================
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelOrderAfterPaymentCancellation(
+            Long orderId,
+            String reason) {
+
+        if (reason == null
+                || reason.isBlank()
+                || reason.length() > 500) {
+
+            throw new IllegalArgumentException(
+                    "Valid cancellation reason is required");
+        }
+
+        Order order =
+                findOrderForUpdate(orderId);
+
+        // Verify gateway payment cancellation.
+
+        var payment = paymentRepository
+                .findByOrderIdForUpdate(orderId)
+                .orElseThrow(() ->
+                        new OrderCancellationException(
+                                "Payment record not found"));
+
+        if (payment.getPaymentStatus()
+                != PaymentStatus.CANCELLED) {
+
+            throw new OrderCancellationException(
+                    "Gateway payment cancellation is not confirmed");
+        }
+
+        // Prevent duplicate cancellation.
+
+        if (order.getOrderStatus()
+                == OrderStatus.CANCELLED) {
+
+            order.setPaymentStatus(
+                    PaymentStatus.CANCELLED);
+
+            orderRepository.saveAndFlush(order);
+
+            return;
+        }
+
+        // Only unpaid orders can be cancelled here.
+
+        if (order.getOrderStatus()
+                != OrderStatus.PENDING_PAYMENT) {
+
+            throw new OrderCancellationException(
+                    "Order requires a separate cancellation workflow");
+        }
+
+        // Release reserved inventory.
+
+        releaseInventoryForOrder(
+                order,
+                reason);
+
+        // Release reserved coupon.
+
+        releaseCouponForOrder(
+                order,
+                reason);
+
+        // Update payment status.
+
+        order.setPaymentStatus(
+                PaymentStatus.CANCELLED);
+
+        // Cancel order.
+
+        markOrderAsCancelled(
+                order,
+                reason);
+
+        orderRepository.saveAndFlush(order);
+    }
+
 }

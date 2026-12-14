@@ -42,6 +42,8 @@ public class OrderResponse {
     // Pricing information
     private BigDecimal subtotal;
 
+    private String couponCode;
+
     private BigDecimal discountAmount;
 
     private BigDecimal shippingCharge;

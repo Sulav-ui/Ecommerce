@@ -463,4 +463,279 @@ public class GlobalExceptionHandler {
                 .status(HttpStatus.BAD_REQUEST)
                 .body(error);
     }
+    
+ // ==========================================
+ // HANDLE DUPLICATE WISHLIST ITEM
+ // ==========================================
+
+	 @ExceptionHandler(DuplicateWishlistItemException.class)
+	 public ResponseEntity<ErrorResponse> handleDuplicateWishlistItem(
+	
+	         DuplicateWishlistItemException ex,
+	
+	         HttpServletRequest request) {
+	
+	     ErrorResponse error = new ErrorResponse(
+	
+	             LocalDateTime.now(),
+	
+	             HttpStatus.CONFLICT.value(),
+	
+	             HttpStatus.CONFLICT.getReasonPhrase(),
+	
+	             ex.getMessage(),
+	
+	             request.getRequestURI()
+	     );
+	
+	     return ResponseEntity
+	             .status(HttpStatus.CONFLICT)
+	             .body(error);
+	 }
+	 
+	// ==========================================
+	// HANDLE WISHLIST ITEM NOT FOUND
+	// ==========================================
+
+	@ExceptionHandler(WishlistItemNotFoundException.class)
+	public ResponseEntity<ErrorResponse> handleWishlistItemNotFound(
+
+	        WishlistItemNotFoundException ex,
+
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.NOT_FOUND.value(),
+
+	            HttpStatus.NOT_FOUND.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.NOT_FOUND)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// HANDLE REVIEW NOT FOUND
+	// ==========================================
+
+	@ExceptionHandler(ReviewNotFoundException.class)
+	public ResponseEntity<ErrorResponse> handleReviewNotFound(
+
+	        ReviewNotFoundException ex,
+
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.NOT_FOUND.value(),
+
+	            HttpStatus.NOT_FOUND.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.NOT_FOUND)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// HANDLE DUPLICATE REVIEW
+	// ==========================================
+
+	@ExceptionHandler(DuplicateReviewException.class)
+	public ResponseEntity<ErrorResponse> handleDuplicateReview(
+
+	        DuplicateReviewException ex,
+
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.CONFLICT.value(),
+
+	            HttpStatus.CONFLICT.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.CONFLICT)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// HANDLE UNVERIFIED PURCHASE
+	// ==========================================
+
+	@ExceptionHandler(UnverifiedPurchaseException.class)
+	public ResponseEntity<ErrorResponse> handleUnverifiedPurchase(
+
+	        UnverifiedPurchaseException ex,
+
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.FORBIDDEN.value(),
+
+	            HttpStatus.FORBIDDEN.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.FORBIDDEN)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// HANDLE INVALID REVIEW STATUS
+	// ==========================================
+
+	@ExceptionHandler(InvalidReviewStatusException.class)
+	public ResponseEntity<ErrorResponse> handleInvalidReviewStatus(
+
+	        InvalidReviewStatusException ex,
+
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.CONFLICT.value(),
+
+	            HttpStatus.CONFLICT.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.CONFLICT)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// COUPON NOT FOUND EXCEPTIONS
+	// ==========================================
+
+	@ExceptionHandler({
+	    CouponNotFoundException.class,
+	    CouponUsageNotFoundException.class
+	})
+	public ResponseEntity<ErrorResponse> handleCouponNotFound(
+
+	        RuntimeException ex,
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.NOT_FOUND.value(),
+
+	            HttpStatus.NOT_FOUND.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.NOT_FOUND)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// INVALID COUPON REQUEST EXCEPTIONS
+	// ==========================================
+
+	@ExceptionHandler({
+	    InvalidCouponException.class,
+	    MinimumOrderAmountException.class
+	})
+	public ResponseEntity<ErrorResponse> handleInvalidCoupon(
+
+	        RuntimeException ex,
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.BAD_REQUEST.value(),
+
+	            HttpStatus.BAD_REQUEST.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.BAD_REQUEST)
+	            .body(error);
+	}
+	
+	// ==========================================
+	// COUPON CONFLICT EXCEPTIONS
+	// ==========================================
+
+	@ExceptionHandler({
+	    DuplicateCouponCodeException.class,
+	    CouponExpiredException.class,
+	    CouponNotAvailableException.class,
+	    CouponUsageLimitExceededException.class,
+	    CustomerCouponLimitExceededException.class,
+	    InvalidCouponUsageStatusException.class
+	})
+	public ResponseEntity<ErrorResponse> handleCouponConflict(
+
+	        RuntimeException ex,
+	        HttpServletRequest request) {
+
+	    ErrorResponse error = new ErrorResponse(
+
+	            LocalDateTime.now(),
+
+	            HttpStatus.CONFLICT.value(),
+
+	            HttpStatus.CONFLICT.getReasonPhrase(),
+
+	            ex.getMessage(),
+
+	            request.getRequestURI()
+	    );
+
+	    return ResponseEntity
+	            .status(HttpStatus.CONFLICT)
+	            .body(error);
+	}
+	
+	
+	
+	
 }

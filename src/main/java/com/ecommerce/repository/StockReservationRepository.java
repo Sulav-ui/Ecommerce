@@ -15,6 +15,17 @@ import com.ecommerce.entity.StockReservation;
 import com.ecommerce.enums.ReservationStatus;
 
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
+import java.util.List;
+import java.time.LocalDateTime;
+
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import com.ecommerce.enums.OrderStatus;
+import com.ecommerce.enums.PaymentStatus;
+import com.ecommerce.enums.ReservationStatus;
 
 @Repository
 public interface StockReservationRepository
@@ -73,10 +84,48 @@ public interface StockReservationRepository
             FROM StockReservation sr
             WHERE sr.reservationStatus = :status
             AND sr.expiresAt <= :currentTime
+            AND NOT EXISTS (
+                SELECT p.id
+                FROM Payment p
+                WHERE p.order.id = sr.orderItem.order.id
+            )
             ORDER BY sr.orderItem.order.id ASC
             """)
     List<Long> findExpiredOrderIds(
-            @Param("status") ReservationStatus status,
-            @Param("currentTime") LocalDateTime currentTime,
-            Pageable pageable);
+
+            @Param("status")
+            ReservationStatus status,
+
+            @Param("currentTime")
+            LocalDateTime currentTime,
+
+            Pageable pageable
+    );
+    
+    @Query("""
+            SELECT DISTINCT sr.orderItem.order.id
+            FROM StockReservation sr, Payment p
+            WHERE p.order.id = sr.orderItem.order.id
+            AND sr.reservationStatus = :reservationStatus
+            AND sr.expiresAt <= :currentTime
+            AND sr.orderItem.order.orderStatus = :orderStatus
+            AND p.paymentStatus IN :paymentStatuses
+            ORDER BY sr.orderItem.order.id ASC
+            """)
+    List<Long> findExpiredOrderIdsWithPayments(
+
+            @Param("reservationStatus")
+            ReservationStatus reservationStatus,
+
+            @Param("currentTime")
+            LocalDateTime currentTime,
+
+            @Param("orderStatus")
+            OrderStatus orderStatus,
+
+            @Param("paymentStatuses")
+            Collection<PaymentStatus> paymentStatuses,
+
+            Pageable pageable
+    );
 }

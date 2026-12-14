@@ -18,6 +18,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 	 private final JwtService jwtService;
@@ -100,6 +101,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 	        }
 
 	        filterChain.doFilter(request, response);
+	    }
+	    
+	    @Override
+	    protected boolean shouldNotFilter(
+	            HttpServletRequest request) {
+
+	        return "POST".equalsIgnoreCase(request.getMethod())
+	                && "/api/webhooks/stripe".equals(
+	                        request.getServletPath()
+	                );
 	    }
 
 }

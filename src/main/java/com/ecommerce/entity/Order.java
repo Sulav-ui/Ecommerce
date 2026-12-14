@@ -38,25 +38,32 @@ public class Order {
     @Column(nullable = false, unique = true,
             length = 50, updatable = false)
     private String orderNumber;
-    
+
     @Column(name = "idempotency_key",
             nullable = false,
             length = 100,
             updatable = false)
     private String idempotencyKey;
-    
+
     @Column(name = "checkout_address_id",
             nullable = false,
             updatable = false)
     private Long checkoutAddressId;
 
-    // Customer relationship
+    // ==========================================
+    // CUSTOMER RELATIONSHIP
+    // ==========================================
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "customer_id",
             nullable = false, updatable = false)
     private Customer customer;
 
-    // Customer information snapshot
+
+    // ==========================================
+    // CUSTOMER INFORMATION SNAPSHOT
+    // ==========================================
+
     @Column(nullable = false, length = 100)
     private String customerFirstName;
 
@@ -66,9 +73,19 @@ public class Order {
     @Column(nullable = false, length = 255)
     private String customerEmail;
 
-    // Pricing information
+
+    // ==========================================
+    // PRICING INFORMATION
+    // ==========================================
+
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal subtotal;
+
+    // Applied coupon code snapshot
+    @Column(name = "coupon_code",
+            length = 50,
+            updatable = false)
+    private String couponCode;
 
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal discountAmount = BigDecimal.ZERO;
@@ -85,13 +102,21 @@ public class Order {
     @Column(nullable = false, length = 3)
     private String currency = "USD";
 
-    // Order status
+
+    // ==========================================
+    // ORDER STATUS
+    // ==========================================
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private OrderStatus orderStatus =
             OrderStatus.PENDING_PAYMENT;
 
-    // Payment information
+
+    // ==========================================
+    // PAYMENT INFORMATION
+    // ==========================================
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private PaymentStatus paymentStatus =
@@ -101,13 +126,21 @@ public class Order {
     @Column(nullable = false, length = 30)
     private PaymentMethod paymentMethod;
 
-    // Cancellation information
+
+    // ==========================================
+    // CANCELLATION INFORMATION
+    // ==========================================
+
     @Column(length = 500)
     private String cancellationReason;
 
     private LocalDateTime cancelledAt;
 
-    // Order lifecycle timestamps
+
+    // ==========================================
+    // ORDER LIFECYCLE TIMESTAMPS
+    // ==========================================
+
     private LocalDateTime placedAt;
 
     private LocalDateTime confirmedAt;
@@ -120,12 +153,21 @@ public class Order {
 
     private LocalDateTime deliveredAt;
 
-    // Audit timestamps
+
+    // ==========================================
+    // AUDIT TIMESTAMPS
+    // ==========================================
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
     @Column(nullable = false)
     private LocalDateTime updatedAt;
+
+
+    // ==========================================
+    // ENTITY LIFECYCLE METHODS
+    // ==========================================
 
     @PrePersist
     public void onCreate() {
