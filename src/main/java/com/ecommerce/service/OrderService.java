@@ -29,6 +29,9 @@ import com.ecommerce.repository.*;
 import com.ecommerce.util.OrderPagination;
 
 import com.ecommerce.service.CouponUsageService.CouponPreparation;
+import org.springframework.context.ApplicationEventPublisher;
+
+import com.ecommerce.event.OrderNotificationEvent;
 
 @Service
 public class OrderService {
@@ -71,6 +74,8 @@ public class OrderService {
     // ==========================================
     // 1. CONSTRUCTOR
     // ==========================================
+    
+    private final ApplicationEventPublisher eventPublisher;
 
     public OrderService(
             OrderRepository orderRepository,
@@ -85,7 +90,7 @@ public class OrderService {
             InventoryService inventoryService,
             CategoryRepository categoryRepository,
             PaymentRepository paymentRepository,
-            CouponUsageService couponUsageService) {
+            CouponUsageService couponUsageService, ApplicationEventPublisher eventPublisher) {
 
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -100,6 +105,8 @@ public class OrderService {
         this.categoryRepository = categoryRepository;
         this.paymentRepository = paymentRepository;
         this.couponUsageService = couponUsageService;
+        this.eventPublisher = eventPublisher;
+        
     }
 
 
@@ -2398,5 +2405,32 @@ public class OrderService {
 
         orderRepository.saveAndFlush(order);
     }
+    
+ // ==========================================
+ // PUBLISH ORDER NOTIFICATION
+ // ==========================================
+
+ private void publishOrderNotification(Order order) {
+
+     if (order.getOrderStatus()
+             == OrderStatus.PENDING_PAYMENT) {
+
+         return;
+     }
+
+     eventPublisher.publishEvent(
+
+             new OrderNotificationEvent(
+
+                     order.getCustomer().getId(),
+
+                     order.getId(),
+
+                     order.getOrderNumber(),
+
+                     order.getOrderStatus()
+             )
+     );
+ }
 
 }

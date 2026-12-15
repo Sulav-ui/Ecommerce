@@ -735,7 +735,74 @@ public class GlobalExceptionHandler {
 	            .body(error);
 	}
 	
+	// ==========================================
+	// NOTIFICATION NOT FOUND EXCEPTION
+	// ==========================================
+
+	@ExceptionHandler(NotificationNotFoundException.class)
+	public ResponseEntity<ErrorResponse> handleNotificationNotFound(
+	        NotificationNotFoundException ex,
+	        HttpServletRequest request) {
+
+	    ErrorResponse errorResponse = new ErrorResponse(
+	            LocalDateTime.now(),
+	            HttpStatus.NOT_FOUND.value(),
+	            HttpStatus.NOT_FOUND.getReasonPhrase(),
+	            ex.getMessage(),
+	            request.getRequestURI()
+	    );
+
+	    return new ResponseEntity<>(
+	            errorResponse,
+	            HttpStatus.NOT_FOUND
+	    );
+	}
 	
+	// ==========================================
+	// INVALID NOTIFICATION EXCEPTION
+	// ==========================================
+
+	@ExceptionHandler(InvalidNotificationException.class)
+	public ResponseEntity<ErrorResponse> handleInvalidNotification(
+	        InvalidNotificationException ex,
+	        HttpServletRequest request) {
+
+	    ErrorResponse errorResponse = new ErrorResponse(
+	            LocalDateTime.now(),
+	            HttpStatus.BAD_REQUEST.value(),
+	            HttpStatus.BAD_REQUEST.getReasonPhrase(),
+	            ex.getMessage(),
+	            request.getRequestURI()
+	    );
+
+	    return new ResponseEntity<>(
+	            errorResponse,
+	            HttpStatus.BAD_REQUEST
+	    );
+	}
+	
+	// ==========================================
+	// INVALID NOTIFICATION STATUS EXCEPTION
+	// ==========================================
+
+	@ExceptionHandler(InvalidNotificationStatusException.class)
+	public ResponseEntity<ErrorResponse> handleInvalidNotificationStatus(
+	        InvalidNotificationStatusException ex,
+	        HttpServletRequest request) {
+
+	    ErrorResponse errorResponse = new ErrorResponse(
+	            LocalDateTime.now(),
+	            HttpStatus.CONFLICT.value(),
+	            HttpStatus.CONFLICT.getReasonPhrase(),
+	            ex.getMessage(),
+	            request.getRequestURI()
+	    );
+
+	    return new ResponseEntity<>(
+	            errorResponse,
+	            HttpStatus.CONFLICT
+	    );
+	}
 	
 	
 }

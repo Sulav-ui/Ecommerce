@@ -5,14 +5,20 @@ import java.time.LocalDateTime;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.Objects;
+import java.util.Map;
+import java.util.List;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.PageRequest;
 
 import com.ecommerce.entity.Customer;
 import com.ecommerce.entity.Order;
 import com.ecommerce.entity.Payment;
 import com.ecommerce.entity.PaymentTransaction;
+import com.ecommerce.entity.StockReservation;
 
 import com.ecommerce.enums.OrderStatus;
 import com.ecommerce.enums.PaymentGateway;
@@ -26,6 +32,7 @@ import com.ecommerce.exception.PaymentNotFoundException;
 import com.ecommerce.exception.PaymentProcessingException;
 import com.ecommerce.exception.InvalidPaymentStatusException;
 import com.ecommerce.exception.InvalidPaymentMethodException;
+import com.ecommerce.exception.PaymentTransactionNotFoundException;
 
 import com.ecommerce.repository.CustomerRepository;
 import com.ecommerce.repository.OrderRepository;
@@ -33,24 +40,20 @@ import com.ecommerce.repository.PaymentRepository;
 import com.ecommerce.repository.PaymentTransactionRepository;
 import com.ecommerce.repository.StockReservationRepository;
 
-import java.util.Objects;
-
 import com.ecommerce.dto.PaymentInitiationResponse;
-import com.ecommerce.entity.StockReservation;
-import com.ecommerce.exception.PaymentTransactionNotFoundException;
-import com.stripe.model.PaymentIntent;
-import java.util.Map;
 import com.ecommerce.dto.PaymentCancellationData;
-import java.util.List;
-import java.util.Set;
 
-import org.springframework.data.domain.PageRequest;
+import com.ecommerce.event.PaymentNotificationPublisher;
+
+import com.stripe.model.PaymentIntent;
 
 @Service
 public class PaymentTransactionService {
 
     private final CustomerRepository customerRepository;
+
     private final OrderRepository orderRepository;
+
     private final PaymentRepository paymentRepository;
 
     private final PaymentTransactionRepository
@@ -58,8 +61,11 @@ public class PaymentTransactionService {
 
     private final StockReservationRepository
             stockReservationRepository;
-    
+
     private final OrderService orderService;
+
+    private final PaymentNotificationPublisher
+            paymentNotificationPublisher;
 
 
     // ==========================================
@@ -71,16 +77,26 @@ public class PaymentTransactionService {
             OrderRepository orderRepository,
             PaymentRepository paymentRepository,
             PaymentTransactionRepository paymentTransactionRepository,
-            StockReservationRepository stockReservationRepository,  OrderService orderService) {
+            StockReservationRepository stockReservationRepository,
+            OrderService orderService,
+            PaymentNotificationPublisher paymentNotificationPublisher) {
 
         this.customerRepository = customerRepository;
+
         this.orderRepository = orderRepository;
+
         this.paymentRepository = paymentRepository;
+
         this.paymentTransactionRepository =
                 paymentTransactionRepository;
+
         this.stockReservationRepository =
                 stockReservationRepository;
+
         this.orderService = orderService;
+
+        this.paymentNotificationPublisher =
+                paymentNotificationPublisher;
     }
 
 
@@ -192,6 +208,7 @@ public class PaymentTransactionService {
 
         if (order.getPaymentStatus()
                 != PaymentStatus.INITIATED
+
                 && order.getPaymentStatus()
                 != PaymentStatus.FAILED) {
 
@@ -201,8 +218,10 @@ public class PaymentTransactionService {
         }
 
         if (order.getTotalAmount() == null
+
                 || order.getTotalAmount().compareTo(
                         new BigDecimal("0.50")) < 0
+
                 || order.getTotalAmount().compareTo(
                         new BigDecimal("999999.99")) > 0) {
 
@@ -220,6 +239,7 @@ public class PaymentTransactionService {
 
         if (order.getPaymentMethod()
                 != PaymentMethod.CREDIT_CARD
+
                 && order.getPaymentMethod()
                 != PaymentMethod.DEBIT_CARD) {
 
@@ -365,8 +385,10 @@ public class PaymentTransactionService {
 
         if (payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.REFUNDED
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.CANCELLED) {
 
@@ -485,7 +507,7 @@ public class PaymentTransactionService {
 
 
     // ==========================================
-    // 13. FIND PAYMENT
+    // 13. FIND PAYMENT FOR UPDATE
     // ==========================================
 
     private Payment findPaymentForUpdate(Long paymentId) {
@@ -531,7 +553,12 @@ public class PaymentTransactionService {
             LocalDateTime transactionCreatedAt
 
     ) {}
-    
+
+
+    // ==========================================
+    // 15. MAP STRIPE PAYMENT STATUS
+    // ==========================================
+
     private PaymentTransactionStatus mapStripeStatus(
             String stripeStatus) {
 
@@ -546,19 +573,24 @@ public class PaymentTransactionService {
 
             case "requires_payment_method",
                  "requires_confirmation" ->
+
                     PaymentTransactionStatus.INITIATED;
 
             case "requires_action" ->
+
                     PaymentTransactionStatus.REQUIRES_ACTION;
 
             case "processing",
                  "requires_capture" ->
+
                     PaymentTransactionStatus.PROCESSING;
 
             case "succeeded" ->
+
                     PaymentTransactionStatus.SUCCESS;
 
             case "canceled" ->
+
                     PaymentTransactionStatus.CANCELLED;
 
             default -> throw new PaymentProcessingException(
@@ -566,7 +598,12 @@ public class PaymentTransactionService {
             );
         };
     }
-    
+
+
+    // ==========================================
+    // 16. COMPLETE PAYMENT INITIATION
+    // ==========================================
+
     @Transactional
     public PaymentInitiationResponse completePaymentInitiation(
             PaymentPreparation preparation,
@@ -583,6 +620,7 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 2. Lock order
 
         Order order = orderRepository
@@ -593,11 +631,13 @@ public class PaymentTransactionService {
                         )
                 );
 
+
         // 3. Lock payment
 
         Payment payment = findPaymentForUpdate(
                 preparation.paymentId()
         );
+
 
         // 4. Lock payment transaction
 
@@ -612,11 +652,13 @@ public class PaymentTransactionService {
                                 )
                         );
 
+
         // 5. Validate record associations
 
         if (!Objects.equals(
                 payment.getOrder().getId(),
                 order.getId())
+
                 || !Objects.equals(
                         transaction.getPayment().getId(),
                         payment.getId())) {
@@ -626,9 +668,11 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 6. Validate existing Stripe identifier
 
         if (transaction.getGatewayPaymentIntentId() != null
+
                 && !transaction.getGatewayPaymentIntentId()
                         .equals(paymentIntent.getId())) {
 
@@ -636,6 +680,7 @@ public class PaymentTransactionService {
                     "Gateway payment identifier mismatch"
             );
         }
+
 
         // 7. Save gateway identifier
 
@@ -646,13 +691,14 @@ public class PaymentTransactionService {
         PaymentTransactionStatus gatewayStatus =
                 mapStripeStatus(paymentIntent.getStatus());
 
+
         // 8. Update non-terminal transaction status
-        // Final success and cancellation are handled
-        // by the reconciliation workflow.
 
         boolean terminalTransaction =
+
                 transaction.getTransactionStatus()
                         == PaymentTransactionStatus.SUCCESS
+
                 || transaction.getTransactionStatus()
                         == PaymentTransactionStatus.CANCELLED;
 
@@ -664,6 +710,7 @@ public class PaymentTransactionService {
 
             if (gatewayStatus
                     != PaymentTransactionStatus.SUCCESS
+
                     && gatewayStatus
                     != PaymentTransactionStatus.CANCELLED) {
 
@@ -673,6 +720,7 @@ public class PaymentTransactionService {
 
                 if (gatewayStatus
                         == PaymentTransactionStatus.PROCESSING
+
                         && transaction.getProcessingAt() == null) {
 
                     transaction.setProcessingAt(
@@ -685,6 +733,7 @@ public class PaymentTransactionService {
         paymentTransactionRepository.saveAndFlush(
                 transaction
         );
+
 
         // 9. Retrieve reservation expiration
 
@@ -700,27 +749,38 @@ public class PaymentTransactionService {
                         .min(LocalDateTime::compareTo)
                         .orElse(null);
 
+
         // 10. Determine whether payment can continue
 
         boolean reservationValid =
+
                 reservationExpiresAt != null
+
                 && reservationExpiresAt.isAfter(
                         LocalDateTime.now()
                 );
 
         boolean paymentRequired =
+
                 order.getOrderStatus()
                         == OrderStatus.PENDING_PAYMENT
+
                 && (payment.getPaymentStatus()
                         == PaymentStatus.INITIATED
+
                     || payment.getPaymentStatus()
                         == PaymentStatus.FAILED)
+
                 && reservationValid
+
                 && !terminalTransaction
+
                 && (gatewayStatus
                         == PaymentTransactionStatus.INITIATED
+
                     || gatewayStatus
                         == PaymentTransactionStatus.REQUIRES_ACTION);
+
 
         // 11. Prepare response
 
@@ -763,7 +823,9 @@ public class PaymentTransactionService {
                 transaction.getTransactionStatus()
         );
 
-        response.setOrderStatus(order.getOrderStatus());
+        response.setOrderStatus(
+                order.getOrderStatus()
+        );
 
         response.setAmount(payment.getAmount());
 
@@ -780,7 +842,9 @@ public class PaymentTransactionService {
         response.setPaymentRequired(paymentRequired);
 
         response.setRequiresAction(
+
                 paymentRequired
+
                 && gatewayStatus
                         == PaymentTransactionStatus.REQUIRES_ACTION
         );
@@ -788,6 +852,7 @@ public class PaymentTransactionService {
         response.setReservationExpiresAt(
                 reservationExpiresAt
         );
+
 
         // 12. Return client secret only when appropriate
 
@@ -843,7 +908,12 @@ public class PaymentTransactionService {
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 17. VALIDATE SUCCESSFUL PAYMENT
+    // ==========================================
+
     private void validateSuccessfulPayment(
             Order order,
             Payment payment,
@@ -851,6 +921,7 @@ public class PaymentTransactionService {
             PaymentIntent paymentIntent) {
 
         if (paymentIntent == null
+
                 || !"succeeded".equals(
                         paymentIntent.getStatus())) {
 
@@ -881,8 +952,11 @@ public class PaymentTransactionService {
                 .longValueExact();
 
         if (paymentIntent.getAmount() == null
+
                 || paymentIntent.getAmount() != expectedAmount
+
                 || paymentIntent.getAmountReceived() == null
+
                 || paymentIntent.getAmountReceived()
                         != expectedAmount) {
 
@@ -901,6 +975,7 @@ public class PaymentTransactionService {
 
         if (payment.getAmount().compareTo(
                 order.getTotalAmount()) != 0
+
                 || transaction.getAmount().compareTo(
                         payment.getAmount()) != 0) {
 
@@ -913,10 +988,13 @@ public class PaymentTransactionService {
                 paymentIntent.getMetadata();
 
         if (metadata == null
+
                 || !order.getId().toString().equals(
                         metadata.get("orderId"))
+
                 || !payment.getId().toString().equals(
                         metadata.get("paymentId"))
+
                 || !transaction.getId().toString().equals(
                         metadata.get("transactionId"))) {
 
@@ -925,7 +1003,12 @@ public class PaymentTransactionService {
             );
         }
     }
-    
+
+
+    // ==========================================
+    // 18. RECONCILE SUCCESSFUL PAYMENT
+    // ==========================================
+
     @Transactional
     public void reconcileSuccessfulPayment(
             Long orderId,
@@ -943,10 +1026,12 @@ public class PaymentTransactionService {
                         )
                 );
 
+
         // 2. Lock payment
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
+
 
         // 3. Lock payment transaction
 
@@ -959,11 +1044,13 @@ public class PaymentTransactionService {
                                 )
                         );
 
+
         // 4. Validate record associations
 
         if (!Objects.equals(
                 payment.getOrder().getId(),
                 order.getId())
+
                 || !Objects.equals(
                         transaction.getPayment().getId(),
                         payment.getId())) {
@@ -972,6 +1059,7 @@ public class PaymentTransactionService {
                     "Invalid payment record association"
             );
         }
+
 
         // 5. Validate successful gateway payment
 
@@ -982,6 +1070,7 @@ public class PaymentTransactionService {
                 paymentIntent
         );
 
+
         // 6. Prevent duplicate success processing
 
         if (transaction.getTransactionStatus()
@@ -989,6 +1078,7 @@ public class PaymentTransactionService {
 
             if (payment.getPaymentStatus()
                     == PaymentStatus.SUCCESS
+
                     || payment.getPaymentStatus()
                     == PaymentStatus.REFUNDED) {
 
@@ -1000,10 +1090,12 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 7. Prevent duplicate successful attempts
 
         if (payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.REFUNDED) {
 
@@ -1011,6 +1103,7 @@ public class PaymentTransactionService {
                     "Another payment attempt has already succeeded"
             );
         }
+
 
         // 8. Validate order eligibility
 
@@ -1024,6 +1117,7 @@ public class PaymentTransactionService {
 
         if (payment.getPaymentStatus()
                 != PaymentStatus.INITIATED
+
                 && payment.getPaymentStatus()
                 != PaymentStatus.FAILED) {
 
@@ -1037,9 +1131,11 @@ public class PaymentTransactionService {
         LocalDateTime currentTime =
                 LocalDateTime.now();
 
+
         // 9. Confirm order and inventory
 
         orderService.confirmOrderAfterPayment(orderId);
+
 
         // 10. Update payment transaction
 
@@ -1067,6 +1163,7 @@ public class PaymentTransactionService {
                 transaction
         );
 
+
         // 11. Update payment record
 
         payment.setPaymentStatus(
@@ -1084,8 +1181,21 @@ public class PaymentTransactionService {
         payment.setFailedAt(null);
 
         paymentRepository.saveAndFlush(payment);
+
+
+        // 12. Publish payment success notification
+
+        paymentNotificationPublisher.publishPaymentSuccess(
+                payment,
+                transaction
+        );
     }
-    
+
+
+    // ==========================================
+    // 19. VALIDATE GATEWAY PAYMENT ASSOCIATION
+    // ==========================================
+
     private void validateGatewayPaymentAssociation(
             Order order,
             Payment payment,
@@ -1111,6 +1221,7 @@ public class PaymentTransactionService {
         if (!Objects.equals(
                 payment.getOrder().getId(),
                 order.getId())
+
                 || !Objects.equals(
                         transaction.getPayment().getId(),
                         payment.getId())) {
@@ -1121,6 +1232,7 @@ public class PaymentTransactionService {
         }
 
         if (transaction.getGatewayPaymentIntentId() != null
+
                 && !transaction.getGatewayPaymentIntentId()
                         .equals(paymentIntent.getId())) {
 
@@ -1134,6 +1246,7 @@ public class PaymentTransactionService {
                 .longValueExact();
 
         if (paymentIntent.getAmount() == null
+
                 || paymentIntent.getAmount() != expectedAmount) {
 
             throw new PaymentProcessingException(
@@ -1153,10 +1266,13 @@ public class PaymentTransactionService {
                 paymentIntent.getMetadata();
 
         if (metadata == null
+
                 || !order.getId().toString().equals(
                         metadata.get("orderId"))
+
                 || !payment.getId().toString().equals(
                         metadata.get("paymentId"))
+
                 || !transaction.getId().toString().equals(
                         metadata.get("transactionId"))) {
 
@@ -1165,7 +1281,12 @@ public class PaymentTransactionService {
             );
         }
     }
-    
+
+
+    // ==========================================
+    // 20. RECONCILE FAILED PAYMENT
+    // ==========================================
+
     @Transactional
     public void reconcileFailedPayment(
             Long orderId,
@@ -1183,10 +1304,12 @@ public class PaymentTransactionService {
                         )
                 );
 
+
         // 2. Lock payment
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
+
 
         // 3. Lock payment transaction
 
@@ -1199,6 +1322,7 @@ public class PaymentTransactionService {
                                 )
                         );
 
+
         // 4. Validate gateway association
 
         validateGatewayPaymentAssociation(
@@ -1208,26 +1332,33 @@ public class PaymentTransactionService {
                 paymentIntent
         );
 
+
         // 5. Prevent overwriting completed payments
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.SUCCESS
+
                 || transaction.getTransactionStatus()
                 == PaymentTransactionStatus.CANCELLED
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.REFUNDED
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.CANCELLED) {
 
             return;
         }
 
+
         // 6. Validate current gateway status
 
         if (!"requires_payment_method".equals(
                 paymentIntent.getStatus())
+
                 || paymentIntent.getLastPaymentError() == null) {
 
             return;
@@ -1241,6 +1372,7 @@ public class PaymentTransactionService {
 
         LocalDateTime currentTime =
                 LocalDateTime.now();
+
 
         // 7. Update payment transaction
 
@@ -1270,6 +1402,7 @@ public class PaymentTransactionService {
                 transaction
         );
 
+
         // 8. Update payment record
 
         payment.setPaymentStatus(
@@ -1284,6 +1417,7 @@ public class PaymentTransactionService {
 
         paymentRepository.saveAndFlush(payment);
 
+
         // 9. Update order payment status
 
         order.setPaymentStatus(
@@ -1291,8 +1425,21 @@ public class PaymentTransactionService {
         );
 
         orderRepository.saveAndFlush(order);
+
+
+        // 10. Publish payment failure notification
+
+        paymentNotificationPublisher.publishPaymentFailure(
+                payment,
+                transaction
+        );
     }
-    
+
+
+    // ==========================================
+    // 21. RECONCILE CANCELLED PAYMENT
+    // ==========================================
+
     @Transactional
     public void reconcileCancelledPayment(
             Long orderId,
@@ -1310,10 +1457,12 @@ public class PaymentTransactionService {
                         )
                 );
 
+
         // 2. Lock payment
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
+
 
         // 3. Lock payment transaction
 
@@ -1326,6 +1475,7 @@ public class PaymentTransactionService {
                                 )
                         );
 
+
         // 4. Validate gateway association
 
         validateGatewayPaymentAssociation(
@@ -1335,19 +1485,6 @@ public class PaymentTransactionService {
                 paymentIntent
         );
 
-        if (transaction.getGatewayPaymentIntentId() == null) {
-
-            transaction.setGatewayPaymentIntentId(
-                    paymentIntent.getId()
-            );
-        }
-
-        validateSuccessfulPayment(
-                order,
-                payment,
-                transaction,
-                paymentIntent
-        );
 
         // 5. Validate gateway cancellation
 
@@ -1359,12 +1496,15 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 6. Prevent overwriting successful payments
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.SUCCESS
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.REFUNDED) {
 
@@ -1373,10 +1513,12 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 7. Prevent duplicate cancellation
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.CANCELLED
+
                 && payment.getPaymentStatus()
                 == PaymentStatus.CANCELLED) {
 
@@ -1387,8 +1529,10 @@ public class PaymentTransactionService {
 
             return;
         }
+
         LocalDateTime currentTime =
                 LocalDateTime.now();
+
 
         // 8. Update payment transaction
 
@@ -1414,6 +1558,7 @@ public class PaymentTransactionService {
                 transaction
         );
 
+
         // 9. Update payment record
 
         payment.setPaymentStatus(
@@ -1427,16 +1572,29 @@ public class PaymentTransactionService {
         );
 
         paymentRepository.saveAndFlush(payment);
-        
+
+
+        // 10. Cancel order and release reservations
+
         orderService.cancelOrderAfterPaymentCancellation(
                 orderId,
                 "Order cancelled after gateway payment cancellation"
         );
 
-        // Order cancellation and inventory release
-        // will be coordinated in the next step.
+
+        // 11. Publish payment cancellation notification
+
+        paymentNotificationPublisher.publishPaymentCancellation(
+                payment,
+                transaction
+        );
     }
-    
+
+
+    // ==========================================
+    // 22. PREPARE PAYMENT CANCELLATION
+    // ==========================================
+
     @Transactional
     public PaymentCancellationData preparePaymentCancellation(
             Long orderId) {
@@ -1450,6 +1608,7 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 2. Lock order
 
         Order order = orderRepository
@@ -1459,6 +1618,7 @@ public class PaymentTransactionService {
                                 "Order not found"
                         )
                 );
+
 
         // 3. Validate order status
 
@@ -1470,6 +1630,7 @@ public class PaymentTransactionService {
             );
         }
 
+
         // 4. Lock payment
 
         Payment payment = paymentRepository
@@ -1480,10 +1641,12 @@ public class PaymentTransactionService {
                         )
                 );
 
+
         // 5. Prevent cancellation of successful payments
 
         if (payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
+
                 || payment.getPaymentStatus()
                 == PaymentStatus.REFUNDED) {
 
@@ -1491,6 +1654,7 @@ public class PaymentTransactionService {
                     "Successful payments require refund processing"
             );
         }
+
 
         // 6. Retrieve latest payment transaction
 
@@ -1505,6 +1669,7 @@ public class PaymentTransactionService {
                                 )
                         );
 
+
         // 7. Lock payment transaction
 
         PaymentTransaction transaction =
@@ -1518,9 +1683,11 @@ public class PaymentTransactionService {
                                 )
                         );
 
+
         // 8. Validate gateway identifier
 
         if (transaction.getGatewayPaymentIntentId() == null
+
                 || transaction.getGatewayPaymentIntentId()
                         .isBlank()) {
 
@@ -1528,6 +1695,7 @@ public class PaymentTransactionService {
                     "Unresolved payment requires gateway reconciliation"
             );
         }
+
 
         // 9. Prevent cancellation of successful transaction
 
@@ -1538,6 +1706,7 @@ public class PaymentTransactionService {
                     "Successful transaction cannot be cancelled"
             );
         }
+
 
         // 10. Return cancellation information
 
@@ -1554,8 +1723,12 @@ public class PaymentTransactionService {
                 "cancel-" + transaction.getIdempotencyKey()
         );
     }
-    
-    
+
+
+    // ==========================================
+    // 23. GET EXPIRED ORDERS WITH PAYMENTS
+    // ==========================================
+
     @Transactional(readOnly = true)
     public List<Long> getExpiredOrderIdsWithPayments(
             int page,
@@ -1578,12 +1751,17 @@ public class PaymentTransactionService {
                         OrderStatus.PENDING_PAYMENT,
 
                         Set.of(
+
                                 PaymentStatus.INITIATED,
+
                                 PaymentStatus.FAILED,
+
                                 PaymentStatus.CANCELLED
+
                         ),
 
                         PageRequest.of(page, batchSize)
                 );
     }
+
 }

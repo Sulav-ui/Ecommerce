@@ -5,8 +5,10 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -17,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.ecommerce.dto.RefundPreparation;
 import com.ecommerce.dto.RefundRequest;
+import com.ecommerce.dto.PaymentRefundResponse;
 
 import com.ecommerce.entity.Order;
 import com.ecommerce.entity.Payment;
@@ -34,16 +37,14 @@ import com.ecommerce.exception.OrderNotFoundException;
 import com.ecommerce.exception.PaymentNotFoundException;
 import com.ecommerce.exception.PaymentProcessingException;
 import com.ecommerce.exception.PaymentTransactionNotFoundException;
+import com.ecommerce.exception.PaymentRefundNotFoundException;
 
 import com.ecommerce.repository.OrderRepository;
 import com.ecommerce.repository.PaymentRepository;
 import com.ecommerce.repository.PaymentRefundRepository;
 import com.ecommerce.repository.PaymentTransactionRepository;
-import java.time.LocalDateTime;
-import java.util.Map;
 
-import com.ecommerce.dto.PaymentRefundResponse;
-import com.ecommerce.exception.PaymentRefundNotFoundException;
+import com.ecommerce.event.PaymentNotificationPublisher;
 
 import com.stripe.model.Refund;
 
@@ -59,6 +60,9 @@ public class RefundTransactionService {
 
     private final PaymentRefundRepository
             paymentRefundRepository;
+
+    private final PaymentNotificationPublisher
+            paymentNotificationPublisher;
 
     private static final Set<RefundStatus>
             COMMITTED_REFUND_STATUSES = Set.of(
@@ -79,7 +83,8 @@ public class RefundTransactionService {
             OrderRepository orderRepository,
             PaymentRepository paymentRepository,
             PaymentTransactionRepository paymentTransactionRepository,
-            PaymentRefundRepository paymentRefundRepository) {
+            PaymentRefundRepository paymentRefundRepository,
+            PaymentNotificationPublisher paymentNotificationPublisher) {
 
         this.orderRepository = orderRepository;
 
@@ -90,6 +95,9 @@ public class RefundTransactionService {
 
         this.paymentRefundRepository =
                 paymentRefundRepository;
+
+        this.paymentNotificationPublisher =
+                paymentNotificationPublisher;
     }
 
 
@@ -547,7 +555,8 @@ public class RefundTransactionService {
 
         validateRefundRequest(request);
 
-        // Identify the parent order
+
+        // 1. Identify the parent order
 
         Payment existingPayment =
                 findPaymentOrThrow(paymentId);
@@ -555,14 +564,16 @@ public class RefundTransactionService {
         Long orderId =
                 existingPayment.getOrder().getId();
 
-        // Maintain consistent locking order
+
+        // 2. Maintain consistent locking order
 
         findOrderForUpdate(orderId);
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
 
-        // Generate payment-scoped idempotency key
+
+        // 3. Generate payment-scoped idempotency key
 
         String idempotencyKey =
                 generateRefundIdempotencyKey(
@@ -572,7 +583,8 @@ public class RefundTransactionService {
                         request.getIdempotencyKey()
                 );
 
-        // Check for an existing refund request
+
+        // 4. Check for an existing refund request
 
         var existingRefund =
                 paymentRefundRepository
@@ -591,19 +603,25 @@ public class RefundTransactionService {
                     request
             );
 
+            // Do not publish another notification
+            // for an existing refund request.
+
             return mapToPreparation(refund);
         }
 
-        // Validate payment eligibility
+
+        // 5. Validate payment eligibility
 
         validatePaymentForRefund(payment);
 
-        // Lock successful transaction
+
+        // 6. Lock successful transaction
 
         PaymentTransaction transaction =
                 findSuccessfulTransaction(payment);
 
-        // Validate remaining refundable balance
+
+        // 7. Validate remaining refundable balance
 
         validateRefundAmount(
                 payment,
@@ -611,7 +629,8 @@ public class RefundTransactionService {
                 request.getAmount()
         );
 
-        // Persist refund before calling Stripe
+
+        // 8. Persist refund before calling Stripe
 
         PaymentRefund refund = createRefund(
 
@@ -626,9 +645,23 @@ public class RefundTransactionService {
                 idempotencyKey
         );
 
+
+        // 9. Publish refund initiated notification
+
+        paymentNotificationPublisher
+                .publishRefundInitiated(refund);
+
+
+        // 10. Return refund preparation
+
         return mapToPreparation(refund);
     }
-    
+
+
+    // ==========================================
+    // 16. MAP STRIPE REFUND STATUS
+    // ==========================================
+
     private RefundStatus mapStripeRefundStatus(
             String gatewayStatus) {
 
@@ -658,7 +691,12 @@ public class RefundTransactionService {
             );
         };
     }
-    
+
+
+    // ==========================================
+    // 17. VALIDATE GATEWAY REFUND ASSOCIATION
+    // ==========================================
+
     private void validateGatewayRefundAssociation(
             Order order,
             Payment payment,
@@ -674,7 +712,8 @@ public class RefundTransactionService {
             );
         }
 
-        // Validate internal associations
+
+        // 1. Validate internal associations
 
         if (!Objects.equals(
                 payment.getOrder().getId(),
@@ -697,7 +736,8 @@ public class RefundTransactionService {
             );
         }
 
-        // Validate gateway refund identifier
+
+        // 2. Validate gateway refund identifier
 
         if (refund.getGatewayRefundId() != null
                 && !refund.getGatewayRefundId()
@@ -708,7 +748,8 @@ public class RefundTransactionService {
             );
         }
 
-        // Validate PaymentIntent identifier
+
+        // 3. Validate PaymentIntent identifier
 
         if (transaction.getGatewayPaymentIntentId() == null
                 || !transaction.getGatewayPaymentIntentId()
@@ -719,7 +760,8 @@ public class RefundTransactionService {
             );
         }
 
-        // Validate amount
+
+        // 4. Validate amount
 
         long expectedAmount = refund.getAmount()
                 .movePointRight(2)
@@ -734,7 +776,8 @@ public class RefundTransactionService {
             );
         }
 
-        // Validate currency
+
+        // 5. Validate currency
 
         if (!refund.getCurrency().equalsIgnoreCase(
                 gatewayRefund.getCurrency())) {
@@ -744,7 +787,8 @@ public class RefundTransactionService {
             );
         }
 
-        // Validate metadata
+
+        // 6. Validate metadata
 
         Map<String, String> metadata =
                 gatewayRefund.getMetadata();
@@ -771,7 +815,12 @@ public class RefundTransactionService {
             );
         }
     }
-    
+
+
+    // ==========================================
+    // 18. UPDATE REFUND STATUS
+    // ==========================================
+
     private void updateRefundStatus(
             PaymentRefund refund,
             Refund gatewayRefund) {
@@ -783,6 +832,7 @@ public class RefundTransactionService {
 
         RefundStatus currentStatus =
                 refund.getRefundStatus();
+
 
         // Prevent stale responses from overwriting
         // terminal refund statuses
@@ -828,6 +878,7 @@ public class RefundTransactionService {
 
                 break;
 
+
             case FAILED:
 
                 refund.setFailedAt(currentTime);
@@ -840,6 +891,7 @@ public class RefundTransactionService {
 
                 break;
 
+
             case CANCELLED:
 
                 refund.setCancelledAt(currentTime);
@@ -850,6 +902,7 @@ public class RefundTransactionService {
 
                 break;
 
+
             case PENDING:
 
                 refund.setFailureCode(null);
@@ -858,6 +911,7 @@ public class RefundTransactionService {
 
                 break;
 
+
             default:
 
                 throw new PaymentProcessingException(
@@ -865,12 +919,18 @@ public class RefundTransactionService {
                 );
         }
     }
-    
+
+
+    // ==========================================
+    // 19. RECONCILE PAYMENT REFUND BALANCE
+    // ==========================================
+
     private void reconcilePaymentRefundBalance(
             Order order,
             Payment payment) {
 
-        // Calculate all successful refunds
+
+        // 1. Calculate all successful refunds
 
         BigDecimal totalRefunded =
                 paymentRefundRepository
@@ -886,7 +946,8 @@ public class RefundTransactionService {
             totalRefunded = BigDecimal.ZERO;
         }
 
-        // Validate refund balance
+
+        // 2. Validate refund balance
 
         if (totalRefunded.compareTo(
                 BigDecimal.ZERO) < 0
@@ -899,11 +960,13 @@ public class RefundTransactionService {
             );
         }
 
-        // Update refunded amount
+
+        // 3. Update refunded amount
 
         payment.setRefundedAmount(totalRefunded);
 
-        // Full refund
+
+        // 4. Full refund
 
         if (totalRefunded.compareTo(
                 payment.getPaidAmount()) == 0
@@ -928,7 +991,8 @@ public class RefundTransactionService {
 
         } else {
 
-            // Partial refund
+
+            // 5. Partial refund
 
             payment.setPaymentStatus(
                     PaymentStatus.SUCCESS
@@ -939,11 +1003,65 @@ public class RefundTransactionService {
             );
         }
 
+
+        // 6. Persist payment and order
+
         paymentRepository.saveAndFlush(payment);
 
         orderRepository.saveAndFlush(order);
     }
-    
+
+
+    // ==========================================
+    // 20. PUBLISH REFUND STATUS NOTIFICATION
+    // ==========================================
+
+    private void publishRefundStatusNotification(
+            PaymentRefund refund,
+            RefundStatus previousStatus) {
+
+        RefundStatus currentStatus =
+                refund.getRefundStatus();
+
+
+        // Prevent duplicate notifications when
+        // the same gateway event is processed again
+
+        if (previousStatus == currentStatus) {
+
+            return;
+        }
+
+
+        switch (currentStatus) {
+
+            case SUCCESS -> {
+
+                paymentNotificationPublisher
+                        .publishRefundSuccess(refund);
+            }
+
+
+            case FAILED -> {
+
+                paymentNotificationPublisher
+                        .publishRefundFailure(refund);
+            }
+
+
+            default -> {
+
+                // No additional notification for
+                // INITIATED, PENDING or CANCELLED.
+            }
+        }
+    }
+
+
+    // ==========================================
+    // 21. MAP REFUND RESPONSE
+    // ==========================================
+
     private PaymentRefundResponse mapToRefundResponse(
             PaymentRefund refund) {
 
@@ -1014,11 +1132,17 @@ public class RefundTransactionService {
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 22. COMPLETE REFUND INITIATION
+    // ==========================================
+
     @Transactional
     public PaymentRefundResponse completeRefundInitiation(
             RefundPreparation preparation,
             Refund gatewayRefund) {
+
 
         // 1. Validate preparation
 
@@ -1030,17 +1154,20 @@ public class RefundTransactionService {
             );
         }
 
+
         // 2. Lock order
 
         Order order = findOrderForUpdate(
                 preparation.orderId()
         );
 
+
         // 3. Lock payment
 
         Payment payment = findPaymentForUpdate(
                 preparation.paymentId()
         );
+
 
         // 4. Lock payment transaction
 
@@ -1055,6 +1182,7 @@ public class RefundTransactionService {
                                 )
                         );
 
+
         // 5. Lock refund
 
         PaymentRefund refund =
@@ -1067,6 +1195,7 @@ public class RefundTransactionService {
                                         "Refund not found"
                                 )
                         );
+
 
         // 6. Validate payment eligibility
 
@@ -1089,6 +1218,7 @@ public class RefundTransactionService {
             );
         }
 
+
         // 7. Validate gateway association
 
         validateGatewayRefundAssociation(
@@ -1104,7 +1234,14 @@ public class RefundTransactionService {
                 gatewayRefund
         );
 
-        // 8. Update refund status
+
+        // 8. Capture previous refund status
+
+        RefundStatus previousStatus =
+                refund.getRefundStatus();
+
+
+        // 9. Update refund status
 
         updateRefundStatus(
                 refund,
@@ -1115,18 +1252,33 @@ public class RefundTransactionService {
                 paymentRefundRepository
                         .saveAndFlush(refund);
 
-        // 9. Recalculate payment refund balance
+
+        // 10. Recalculate payment refund balance
 
         reconcilePaymentRefundBalance(
                 order,
                 payment
         );
 
-        // 10. Return response
+
+        // 11. Publish refund status notification
+
+        publishRefundStatusNotification(
+                savedRefund,
+                previousStatus
+        );
+
+
+        // 12. Return response
 
         return mapToRefundResponse(savedRefund);
     }
-    
+
+
+    // ==========================================
+    // 23. GET REFUND PREPARATION
+    // ==========================================
+
     @Transactional
     public RefundPreparation getRefundPreparation(
             Long refundId) {

@@ -24,6 +24,13 @@ import org.springframework.transaction.annotation.Transactional;
 import com.ecommerce.dto.ChangePasswordRequest;
 import java.nio.charset.StandardCharsets;
 import org.springframework.transaction.annotation.Transactional;
+import java.util.UUID;
+
+import org.springframework.context.ApplicationEventPublisher;
+
+import com.ecommerce.event.CustomerNotificationEvent;
+import com.ecommerce.enums.NotificationType;
+import com.ecommerce.enums.NotificationPriority;
 
 @Service
 public class CustomerService {
@@ -31,12 +38,14 @@ public class CustomerService {
 	private final CustomerRepository customerRepository;
 	private final PasswordEncoder  passwordEncoder;
 	private final JwtService jwtService;
+	private final ApplicationEventPublisher eventPublisher;
 	
-	public CustomerService(CustomerRepository customerRepository, PasswordEncoder passwordEncoder,JwtService jwtService) {
+	public CustomerService(CustomerRepository customerRepository, PasswordEncoder passwordEncoder,JwtService jwtService, ApplicationEventPublisher eventPublisher) {
 
 	       this.customerRepository = customerRepository;
 	       this.passwordEncoder = passwordEncoder;
 	       this.jwtService = jwtService;
+	       this.eventPublisher = eventPublisher;
 	    }
 	
 	public CustomerResponse registerCustomer(CustomerRegistrationRequest request) {
@@ -224,6 +233,59 @@ public class CustomerService {
 	      // Save updated customer
 	      customerRepository.save(customer);
 	  }
+	  
+	// ==========================================
+	// PUBLISH REGISTRATION NOTIFICATION
+	// ==========================================
+
+	private void publishRegistrationNotification(
+	        Customer customer) {
+
+	    eventPublisher.publishEvent(
+	            new CustomerNotificationEvent(
+	                    customer.getId(),
+
+	                    "Welcome to our store!",
+
+	                    "Hello " + customer.getFirstName()
+	                            + ", your account has been "
+	                            + "registered successfully.",
+
+	                    NotificationType.ACCOUNT_REGISTERED,
+
+	                    NotificationPriority.NORMAL,
+
+	                    "ACCOUNT_REGISTERED:"
+	                            + customer.getId()
+	            ));
+	}
 	
+	// ==========================================
+	// PUBLISH PASSWORD CHANGE NOTIFICATION
+	// ==========================================
+
+	private void publishPasswordChangeNotification(
+	        Customer customer) {
+
+	    eventPublisher.publishEvent(
+	            new CustomerNotificationEvent(
+	                    customer.getId(),
+
+	                    "Password changed successfully",
+
+	                    "Your account password has been changed. "
+	                            + "If you did not make this change, "
+	                            + "please contact customer support.",
+
+	                    NotificationType.PASSWORD_CHANGED,
+
+	                    NotificationPriority.HIGH,
+
+	                    "PASSWORD_CHANGED:"
+	                            + customer.getId()
+	                            + ":"
+	                            + UUID.randomUUID()
+	            ));
+	}
 
 }
