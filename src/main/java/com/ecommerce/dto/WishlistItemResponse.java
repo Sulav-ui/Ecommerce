@@ -12,16 +12,7 @@ import lombok.Setter;
 @Setter
 public class WishlistItemResponse {
 
-    // ==========================================
-    // 1. WISHLIST INFORMATION
-    // ==========================================
-
     private Long id;
-
-
-    // ==========================================
-    // 2. PRODUCT INFORMATION
-    // ==========================================
 
     private Long productId;
 
@@ -35,22 +26,25 @@ public class WishlistItemResponse {
 
     private String imageUrl;
 
+    // Pricing information
+    private BigDecimal originalPrice;
+
     private BigDecimal price;
 
+    private BigDecimal discountPercentage;
 
-    // ==========================================
-    // 3. CATEGORY INFORMATION
-    // ==========================================
+    private BigDecimal discountAmount;
 
+    private boolean discountEffective;
+
+    private String currency;
+
+    // Category information
     private Long categoryId;
 
     private String categoryName;
 
-
-    // ==========================================
-    // 4. PRODUCT AVAILABILITY
-    // ==========================================
-
+    // Inventory information
     private boolean productAvailable;
 
     private int availableQuantity;
@@ -59,11 +53,7 @@ public class WishlistItemResponse {
 
     private boolean canAddToCart;
 
-
-    // ==========================================
-    // 5. TIMESTAMP
-    // ==========================================
-
+    // Audit information
     private LocalDateTime createdAt;
 
 }

@@ -1,5 +1,6 @@
 package com.ecommerce.dto;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 import lombok.Getter;
@@ -9,29 +10,25 @@ import lombok.Setter;
 @Setter
 public class WishlistResponse {
 
-    // ==========================================
-    // 1. CUSTOMER INFORMATION
-    // ==========================================
-
     private Long customerId;
 
-
-    // ==========================================
-    // 2. WISHLIST ITEMS
-    // ==========================================
-
     private List<WishlistItemResponse> items;
-
-
-    // ==========================================
-    // 3. WISHLIST SUMMARY
-    // ==========================================
 
     private long totalItems;
 
     private long availableItems;
 
     private long unavailableItems;
+
+    private long discountedItems;
+
+    private BigDecimal originalTotalValue;
+
+    private BigDecimal totalPotentialSavings;
+
+    private BigDecimal totalValue;
+
+    private String currency;
 
     private boolean empty;
 

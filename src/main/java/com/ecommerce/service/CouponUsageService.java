@@ -441,73 +441,90 @@ public class CouponUsageService {
     // 12. VALIDATE ORDER FOR RESERVATION
     // ==========================================
 
-    private void validateOrderForReservation(
+ // ==========================================
+ // 12. VALIDATE ORDER FOR RESERVATION
+ // ==========================================
 
-            Order order,
+ private void validateOrderForReservation(
+         Order order,
+         CouponPreparation preparation) {
 
-            CouponPreparation preparation) {
+     if (order == null || order.getId() == null) {
 
-        if (order == null || order.getId() == null) {
+         throw new InvalidCouponException(
+                 "Persisted order is required"
+         );
+     }
 
-            throw new InvalidCouponException(
-                    "Persisted order is required"
-            );
-        }
+     if (order.getOrderStatus()
+             != OrderStatus.PENDING_PAYMENT) {
 
-        if (order.getOrderStatus()
-                != OrderStatus.PENDING_PAYMENT) {
+         throw new InvalidCouponUsageStatusException(
+                 "Coupon can only be reserved "
+                 + "for a pending-payment order"
+         );
+     }
 
-            throw new InvalidCouponUsageStatusException(
-                    "Coupon can only be reserved "
-                    + "for a pending-payment order"
-            );
-        }
+     if (!Objects.equals(
+             order.getCustomer().getId(),
+             preparation.customerId())) {
 
-        if (!Objects.equals(
-                order.getCustomer().getId(),
-                preparation.customerId())) {
+         throw new InvalidCouponException(
+                 "Coupon customer does not match "
+                 + "the order customer"
+         );
+     }
 
-            throw new InvalidCouponException(
-                    "Coupon customer does not match "
-                    + "the order customer"
-            );
-        }
+     // Validate coupon code consistency.
 
-        if (order.getSubtotal().compareTo(
-                preparation.subtotal()) != 0) {
+     if (!Objects.equals(
+             order.getCouponCode(),
+             preparation.couponCode())) {
 
-            throw new InvalidCouponException(
-                    "Coupon subtotal does not match "
-                    + "the order subtotal"
-            );
-        }
+         throw new InvalidCouponException(
+                 "Coupon code does not match "
+                 + "the order coupon code"
+         );
+     }
 
-        if (order.getDiscountAmount().compareTo(
-                preparation.discountAmount()) != 0) {
+     // Subtotal already includes product discounts.
 
-            throw new InvalidCouponException(
-                    "Coupon discount does not match "
-                    + "the order discount"
-            );
-        }
+     if (order.getSubtotal().compareTo(
+             preparation.subtotal()) != 0) {
 
-        if (!"USD".equals(order.getCurrency())) {
+         throw new InvalidCouponException(
+                 "Coupon subtotal does not match "
+                 + "the order subtotal"
+         );
+     }
 
-            throw new InvalidCouponException(
-                    "Unsupported coupon currency"
-            );
-        }
+     // Discount amount represents coupon discount only.
 
-        if (order.getTotalAmount().compareTo(
-                MINIMUM_PAYMENT_AMOUNT) < 0) {
+     if (order.getDiscountAmount().compareTo(
+             preparation.discountAmount()) != 0) {
 
-            throw new InvalidCouponException(
-                    "Order total is below "
-                    + "the minimum payment amount"
-            );
-        }
-    }
+         throw new InvalidCouponException(
+                 "Coupon discount does not match "
+                 + "the order discount"
+         );
+     }
 
+     if (!"USD".equals(order.getCurrency())) {
+
+         throw new InvalidCouponException(
+                 "Unsupported coupon currency"
+         );
+     }
+
+     if (order.getTotalAmount().compareTo(
+             MINIMUM_PAYMENT_AMOUNT) < 0) {
+
+         throw new InvalidCouponException(
+                 "Order total is below "
+                 + "the minimum payment amount"
+         );
+     }
+ }
 
     // ==========================================
     // 13. RESERVE COUPON FOR ORDER
@@ -656,52 +673,130 @@ public class CouponUsageService {
     // 14. FIND ORDER COUPON WITH LOCK
     // ==========================================
 
-    private CouponUsage findOrderCouponForUpdate(
-            Order order) {
+ // ==========================================
+ // 14. FIND ORDER COUPON WITH LOCK
+ // ==========================================
 
-        if (order == null || order.getId() == null) {
+ private CouponUsage findOrderCouponForUpdate(
+         Order order) {
 
-            throw new IllegalArgumentException(
-                    "Persisted order is required"
-            );
-        }
+     if (order == null || order.getId() == null) {
 
-        // The caller must already hold the order lock.
-        // Read the association before locking the coupon.
+         throw new IllegalArgumentException(
+                 "Persisted order is required"
+         );
+     }
 
-        CouponUsage existingUsage =
-                couponUsageRepository
-                .findByOrderId(order.getId())
-                .orElse(null);
+     // The caller must already hold the order lock.
 
-        if (existingUsage == null) {
+     String couponCode = order.getCouponCode();
 
-            if (order.getDiscountAmount() != null
-                    && order.getDiscountAmount().signum() > 0) {
+     BigDecimal couponDiscount =
+             order.getDiscountAmount() == null
+                     ? BigDecimal.ZERO
+                     : order.getDiscountAmount();
 
-                throw new IllegalStateException(
-                        "Discounted order has no coupon reservation"
-                );
-            }
+     // Product discounts alone do not require
+     // a coupon reservation.
 
-            return null;
-        }
+     if (couponCode == null || couponCode.isBlank()) {
 
-        // Always lock coupon before coupon usage.
+         if (couponDiscount.signum() != 0) {
 
-        findCouponByIdForUpdate(
-                existingUsage.getCoupon().getId()
-        );
+             throw new IllegalStateException(
+                     "Order has a coupon discount "
+                     + "but no coupon code"
+             );
+         }
 
-        return couponUsageRepository
-                .findByOrderIdForUpdate(order.getId())
-                .orElseThrow(() ->
-                        new CouponUsageNotFoundException(
-                                "Coupon reservation not found"
-                        )
-                );
-    }
+         return null;
+     }
 
+     if (couponDiscount.signum() <= 0) {
+
+         throw new IllegalStateException(
+                 "Order has a coupon code "
+                 + "but no valid coupon discount"
+         );
+     }
+
+     // Lock coupon first, including deleted coupons.
+
+     Coupon coupon = couponRepository
+             .findByCodeIncludingDeletedForUpdate(
+                     couponCode
+             )
+             .orElseThrow(() ->
+                     new CouponNotFoundException(
+                             "Order coupon not found"
+                     )
+             );
+
+     // Lock the coupon usage after locking the coupon.
+
+     CouponUsage usage = couponUsageRepository
+             .findByOrderIdForUpdate(order.getId())
+             .orElseThrow(() ->
+                     new CouponUsageNotFoundException(
+                             "Coupon reservation not found"
+                     )
+             );
+
+     // Validate coupon association.
+
+     if (!Objects.equals(
+             usage.getCoupon().getId(),
+             coupon.getId())) {
+
+         throw new IllegalStateException(
+                 "Coupon reservation does not match "
+                 + "the order coupon"
+         );
+     }
+
+     // Validate customer association.
+
+     if (!Objects.equals(
+             usage.getCustomer().getId(),
+             order.getCustomer().getId())) {
+
+         throw new IllegalStateException(
+                 "Coupon reservation does not match "
+                 + "the order customer"
+         );
+     }
+
+     // Validate historical coupon code.
+
+     if (!Objects.equals(
+             usage.getCouponCode(),
+             couponCode)) {
+
+         throw new IllegalStateException(
+                 "Coupon reservation code mismatch"
+         );
+     }
+
+     // Validate historical pricing snapshots.
+
+     if (usage.getOrderSubtotal().compareTo(
+             order.getSubtotal()) != 0) {
+
+         throw new IllegalStateException(
+                 "Coupon reservation subtotal mismatch"
+         );
+     }
+
+     if (usage.getDiscountAmount().compareTo(
+             couponDiscount) != 0) {
+
+         throw new IllegalStateException(
+                 "Coupon reservation discount mismatch"
+         );
+     }
+
+     return usage;
+ }
 
     // ==========================================
     // 15. REDEEM COUPON

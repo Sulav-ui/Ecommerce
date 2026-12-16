@@ -11,35 +11,76 @@ import org.springframework.stereotype.Service;
 import com.ecommerce.entity.Customer;
 import com.ecommerce.repository.CustomerRepository;
 
+
 @Service
-public class CustomUserDetailsService implements UserDetailsService {
-	 private final CustomerRepository customerRepository;
+public class CustomUserDetailsService
+        implements UserDetailsService {
 
-	    public CustomUserDetailsService(
-	            CustomerRepository customerRepository) {
+    private final CustomerRepository customerRepository;
 
-	        this.customerRepository = customerRepository;
-	    }
 
-	    @Override
-	    public UserDetails loadUserByUsername(String email)
-	            throws UsernameNotFoundException {
+    public CustomUserDetailsService(
+            CustomerRepository customerRepository) {
 
-	        String normalizedEmail = email.trim()
-	                .toLowerCase(Locale.ROOT);
+        this.customerRepository = customerRepository;
 
-	        Customer customer = customerRepository
-	                .findByEmail(normalizedEmail)
-	                .orElseThrow(() ->
-	                        new UsernameNotFoundException(
-	                                "Customer not found"));
+    }
 
-	        return User.builder()
-	                .username(customer.getEmail())
-	                .password(customer.getPassword())
-	                .roles(customer.getRole().name())
-	                .disabled(!customer.isActive())
-	                .build();
-	    }
+
+    @Override
+    public UserDetails loadUserByUsername(String email)
+            throws UsernameNotFoundException {
+
+        if (email == null || email.isBlank()) {
+
+            throw new UsernameNotFoundException(
+                    "Invalid user account"
+            );
+
+        }
+
+
+        String normalizedEmail = email.trim()
+                .toLowerCase(Locale.ROOT);
+
+
+        Customer customer = customerRepository
+                .findByEmail(normalizedEmail)
+                .orElseThrow(() ->
+                        new UsernameNotFoundException(
+                                "Invalid user account"
+                        )
+                );
+
+
+        // Reject deactivated accounts
+        if (!customer.isActive()) {
+
+            throw new UsernameNotFoundException(
+                    "Invalid user account"
+            );
+
+        }
+
+
+        return User.builder()
+
+                .username(customer.getEmail())
+
+                .password(customer.getPassword())
+
+                .roles(customer.getRole().name())
+
+                .disabled(!customer.isActive())
+
+                .accountExpired(false)
+
+                .accountLocked(false)
+
+                .credentialsExpired(false)
+
+                .build();
+
+    }
 
 }

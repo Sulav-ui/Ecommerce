@@ -10,6 +10,10 @@ import lombok.Setter;
 @Setter
 public class OrderItemResponse {
 
+    // ==========================================
+    // 1. PRODUCT INFORMATION
+    // ==========================================
+
     private Long id;
 
     private Long productId;
@@ -20,11 +24,34 @@ public class OrderItemResponse {
 
     private String imageUrl;
 
+
+    // ==========================================
+    // 2. HISTORICAL PRICING INFORMATION
+    // ==========================================
+
+    private BigDecimal originalUnitPrice;
+
     private BigDecimal unitPrice;
+
+    private BigDecimal discountPercentage;
+
+    private BigDecimal discountAmount;
+
+    private boolean productDiscountApplied;
 
     private int quantity;
 
+    private BigDecimal originalSubtotal;
+
     private BigDecimal subtotal;
 
+    private BigDecimal totalSavings;
+
+
+    // ==========================================
+    // 3. AUDIT INFORMATION
+    // ==========================================
+
     private LocalDateTime createdAt;
+
 }

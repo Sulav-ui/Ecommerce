@@ -1185,7 +1185,11 @@ public class CouponService {
                     + "products or insufficient stock"
             );
         }
-
+        
+     // Merchandise subtotal after product-level discounts.
+     // Coupon discounts are applied to this amount.
+     // Do not deduct product discounts again.
+        
         BigDecimal subtotal =
                 normalizeMoney(cart.getTotalAmount());
 

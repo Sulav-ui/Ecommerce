@@ -247,5 +247,17 @@ public interface CouponRepository
             @Param("couponId")
             Long couponId
     );
+    
+ // Find coupon by code with a database lock,
+ // including soft-deleted coupons.
+
+ @Lock(LockModeType.PESSIMISTIC_WRITE)
+ @Query("""
+         SELECT c
+         FROM Coupon c
+         WHERE c.code = :code
+         """)
+ Optional<Coupon> findByCodeIncludingDeletedForUpdate(
+         @Param("code") String code);
 
 }

@@ -1,5 +1,7 @@
 package com.ecommerce.service;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 
@@ -10,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 import com.ecommerce.dto.WishlistRequest;
 import com.ecommerce.dto.WishlistItemResponse;
 import com.ecommerce.dto.WishlistResponse;
+import com.ecommerce.dto.AddCartItemRequest;
+import com.ecommerce.dto.CartResponse;
 
 import com.ecommerce.entity.Customer;
 import com.ecommerce.entity.Product;
@@ -29,12 +33,26 @@ import com.ecommerce.repository.CustomerRepository;
 import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.WishlistRepository;
-import com.ecommerce.dto.AddCartItemRequest;
-import com.ecommerce.dto.CartResponse;
+
 
 @Service
 @PreAuthorize("hasRole('CUSTOMER')")
 public class WishlistService {
+
+
+    // ==========================================
+    // 1. CONSTANTS
+    // ==========================================
+
+    private static final BigDecimal ZERO =
+            BigDecimal.ZERO.setScale(2);
+
+    private static final String CURRENCY = "USD";
+
+
+    // ==========================================
+    // 2. DEPENDENCIES
+    // ==========================================
 
     private final WishlistRepository wishlistRepository;
 
@@ -43,19 +61,23 @@ public class WishlistService {
     private final ProductRepository productRepository;
 
     private final InventoryRepository inventoryRepository;
-    
+
     private final CartService cartService;
+
+    private final ProductPricingService productPricingService;
 
 
     // ==========================================
-    // 1. CONSTRUCTOR
+    // 3. CONSTRUCTOR
     // ==========================================
 
     public WishlistService(
             WishlistRepository wishlistRepository,
             CustomerRepository customerRepository,
             ProductRepository productRepository,
-            InventoryRepository inventoryRepository,  CartService cartService) {
+            InventoryRepository inventoryRepository,
+            CartService cartService,
+            ProductPricingService productPricingService) {
 
         this.wishlistRepository = wishlistRepository;
 
@@ -64,13 +86,15 @@ public class WishlistService {
         this.productRepository = productRepository;
 
         this.inventoryRepository = inventoryRepository;
-        
+
         this.cartService = cartService;
+
+        this.productPricingService = productPricingService;
     }
 
 
     // ==========================================
-    // 2. NORMALIZE CUSTOMER EMAIL
+    // 4. NORMALIZE CUSTOMER EMAIL
     // ==========================================
 
     private String normalizeEmail(String email) {
@@ -87,7 +111,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 3. VALIDATE CUSTOMER ACCOUNT
+    // 5. VALIDATE CUSTOMER ACCOUNT
     // ==========================================
 
     private Customer validateCustomer(Customer customer) {
@@ -104,14 +128,17 @@ public class WishlistService {
 
 
     // ==========================================
-    // 4. FIND CUSTOMER
+    // 6. FIND CUSTOMER
     // ==========================================
 
     private Customer findCustomer(String email) {
 
         Customer customer = customerRepository
+
                 .findByEmail(normalizeEmail(email))
+
                 .orElseThrow(() ->
+
                         new InvalidCredentialsException(
                                 "Customer not found"
                         )
@@ -122,14 +149,17 @@ public class WishlistService {
 
 
     // ==========================================
-    // 5. FIND CUSTOMER WITH WRITE LOCK
+    // 7. FIND CUSTOMER WITH WRITE LOCK
     // ==========================================
 
     private Customer findCustomerForUpdate(String email) {
 
         Customer customer = customerRepository
+
                 .findByEmailForUpdate(normalizeEmail(email))
+
                 .orElseThrow(() ->
+
                         new InvalidCredentialsException(
                                 "Customer not found"
                         )
@@ -140,7 +170,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 6. VALIDATE PRODUCT ID
+    // 8. VALIDATE PRODUCT ID
     // ==========================================
 
     private void validateProductId(Long productId) {
@@ -155,7 +185,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 7. FIND PRODUCT
+    // 9. FIND PRODUCT
     // ==========================================
 
     private Product findProduct(Long productId) {
@@ -163,8 +193,11 @@ public class WishlistService {
         validateProductId(productId);
 
         return productRepository
+
                 .findByIdAndDeletedFalse(productId)
+
                 .orElseThrow(() ->
+
                         new ProductNotFoundException(
                                 "Product not found"
                         )
@@ -173,7 +206,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 8. CHECK PRODUCT AVAILABILITY
+    // 10. CHECK PRODUCT AVAILABILITY
     // ==========================================
 
     private boolean isProductAvailable(Product product) {
@@ -181,35 +214,50 @@ public class WishlistService {
         Category category = product.getCategory();
 
         return product.isActive()
+
                 && !product.isDeleted()
+
                 && category != null
+
                 && category.isActive()
+
                 && !category.isDeleted();
     }
 
 
     // ==========================================
-    // 9. MAP WISHLIST ITEM RESPONSE
+    // 11. MAP WISHLIST ITEM RESPONSE
     // ==========================================
 
     private WishlistItemResponse mapToItemResponse(
-            Wishlist wishlist) {
+            Wishlist wishlist,
+            LocalDateTime pricingTime) {
 
         Product product = wishlist.getProduct();
 
         Category category = product.getCategory();
 
+
+        // Check product availability
+
         boolean productAvailable =
                 isProductAvailable(product);
 
+
+        // Retrieve inventory
+
         Inventory inventory = inventoryRepository
+
                 .findByProductId(product.getId())
+
                 .orElse(null);
+
 
         int availableQuantity = 0;
 
         InventoryStatus stockStatus =
                 InventoryStatus.OUT_OF_STOCK;
+
 
         if (inventory != null) {
 
@@ -221,11 +269,62 @@ public class WishlistService {
             stockStatus = inventory.getStockStatus();
         }
 
+
+        // ======================================
+        // PRODUCT PRICING
+        // ======================================
+
+        BigDecimal originalPrice =
+                productPricingService.getOriginalPrice(
+                        product
+                );
+
+
+        BigDecimal effectivePrice =
+                productPricingService.getEffectivePrice(
+                        product,
+                        pricingTime
+                );
+
+
+        BigDecimal discountPercentage =
+                productPricingService
+                        .getEffectiveDiscountPercentage(
+                                product,
+                                pricingTime
+                        );
+
+
+        BigDecimal discountAmount =
+                originalPrice.subtract(effectivePrice);
+
+
+        boolean discountEffective =
+                productPricingService.isDiscountEffective(
+                        product,
+                        pricingTime
+                );
+
+
+        // Determine whether product can be added to cart
+
         boolean canAddToCart =
-                productAvailable && availableQuantity > 0;
+                productAvailable
+
+                        && availableQuantity > 0
+
+                        && effectivePrice.signum() > 0;
+
+
+        // ======================================
+        // BUILD RESPONSE
+        // ======================================
 
         WishlistItemResponse response =
                 new WishlistItemResponse();
+
+
+        // Product information
 
         response.setId(wishlist.getId());
 
@@ -241,7 +340,23 @@ public class WishlistService {
 
         response.setImageUrl(product.getImageUrl());
 
-        response.setPrice(product.getPrice());
+
+        // Pricing information
+
+        response.setOriginalPrice(originalPrice);
+
+        response.setPrice(effectivePrice);
+
+        response.setDiscountPercentage(discountPercentage);
+
+        response.setDiscountAmount(discountAmount);
+
+        response.setDiscountEffective(discountEffective);
+
+        response.setCurrency(CURRENCY);
+
+
+        // Category information
 
         if (category != null) {
 
@@ -249,6 +364,9 @@ public class WishlistService {
 
             response.setCategoryName(category.getName());
         }
+
+
+        // Inventory information
 
         response.setProductAvailable(productAvailable);
 
@@ -258,6 +376,9 @@ public class WishlistService {
 
         response.setCanAddToCart(canAddToCart);
 
+
+        // Audit information
+
         response.setCreatedAt(wishlist.getCreatedAt());
 
         return response;
@@ -265,26 +386,103 @@ public class WishlistService {
 
 
     // ==========================================
-    // 10. MAP COMPLETE WISHLIST RESPONSE
+    // 12. MAP COMPLETE WISHLIST RESPONSE
     // ==========================================
 
     private WishlistResponse mapToWishlistResponse(
             Customer customer,
             List<Wishlist> wishlistItems) {
 
+
+        // Use the same pricing timestamp for all items
+
+        LocalDateTime pricingTime =
+                LocalDateTime.now();
+
+
+        // Map wishlist items
+
         List<WishlistItemResponse> items =
                 wishlistItems.stream()
-                        .map(this::mapToItemResponse)
+
+                        .map(item -> mapToItemResponse(
+                                item,
+                                pricingTime
+                        ))
+
                         .toList();
+
+
+        // Calculate total items
 
         long totalItems = items.size();
 
+
+        // Calculate available items
+
         long availableItems = items.stream()
-                .filter(WishlistItemResponse::isCanAddToCart)
+
+                .filter(
+                        WishlistItemResponse::isCanAddToCart
+                )
+
                 .count();
+
+
+        // Calculate unavailable items
 
         long unavailableItems =
                 totalItems - availableItems;
+
+
+        // Count products with actual price savings
+
+        long discountedItems = items.stream()
+
+                .filter(item ->
+                        item.getDiscountAmount().signum() > 0
+                )
+
+                .count();
+
+
+        // Calculate original wishlist value
+
+        BigDecimal originalTotalValue = items.stream()
+
+                .map(WishlistItemResponse::getOriginalPrice)
+
+                .reduce(
+                        ZERO,
+                        BigDecimal::add
+                );
+
+
+        // Calculate total potential savings
+
+        BigDecimal totalPotentialSavings = items.stream()
+
+                .map(WishlistItemResponse::getDiscountAmount)
+
+                .reduce(
+                        ZERO,
+                        BigDecimal::add
+                );
+
+
+        // Calculate effective wishlist value
+
+        BigDecimal totalValue = items.stream()
+
+                .map(WishlistItemResponse::getPrice)
+
+                .reduce(
+                        ZERO,
+                        BigDecimal::add
+                );
+
+
+        // Build wishlist response
 
         WishlistResponse response =
                 new WishlistResponse();
@@ -299,6 +497,18 @@ public class WishlistService {
 
         response.setUnavailableItems(unavailableItems);
 
+        response.setDiscountedItems(discountedItems);
+
+        response.setOriginalTotalValue(originalTotalValue);
+
+        response.setTotalPotentialSavings(
+                totalPotentialSavings
+        );
+
+        response.setTotalValue(totalValue);
+
+        response.setCurrency(CURRENCY);
+
         response.setEmpty(items.isEmpty());
 
         return response;
@@ -306,7 +516,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 11. ADD PRODUCT TO WISHLIST
+    // 13. ADD PRODUCT TO WISHLIST
     // ==========================================
 
     @Transactional
@@ -324,13 +534,25 @@ public class WishlistService {
             );
         }
 
+
+        // Validate product ID
+
         validateProductId(request.getProductId());
+
+
+        // Retrieve authenticated customer with lock
 
         Customer customer =
                 findCustomerForUpdate(email);
 
+
+        // Retrieve product
+
         Product product =
                 findProduct(request.getProductId());
+
+
+        // Validate product availability
 
         if (!isProductAvailable(product)) {
 
@@ -339,12 +561,17 @@ public class WishlistService {
             );
         }
 
+
+        // Prevent duplicate wishlist entries
+
         boolean alreadyExists =
                 wishlistRepository
+
                         .existsByCustomerIdAndProductId(
                                 customer.getId(),
                                 product.getId()
                         );
+
 
         if (alreadyExists) {
 
@@ -353,21 +580,33 @@ public class WishlistService {
             );
         }
 
+
+        // Create wishlist entry
+
         Wishlist wishlist = new Wishlist();
 
         wishlist.setCustomer(customer);
 
         wishlist.setProduct(product);
 
+
+        // Save wishlist entry
+
         Wishlist savedWishlist =
                 wishlistRepository.save(wishlist);
 
-        return mapToItemResponse(savedWishlist);
+
+        // Return response with current pricing
+
+        return mapToItemResponse(
+                savedWishlist,
+                LocalDateTime.now()
+        );
     }
 
 
     // ==========================================
-    // 12. GET CUSTOMER WISHLIST
+    // 14. GET CUSTOMER WISHLIST
     // ==========================================
 
     @Transactional(readOnly = true)
@@ -380,6 +619,7 @@ public class WishlistService {
 
         List<Wishlist> wishlistItems =
                 wishlistRepository
+
                         .findByCustomerIdOrderByCreatedAtDesc(
                                 customer.getId()
                         );
@@ -392,7 +632,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 13. REMOVE PRODUCT FROM WISHLIST
+    // 15. REMOVE PRODUCT FROM WISHLIST
     // ==========================================
 
     @Transactional
@@ -409,11 +649,14 @@ public class WishlistService {
                 findCustomerForUpdate(email);
 
         Wishlist wishlist = wishlistRepository
+
                 .findByCustomerIdAndProductId(
                         customer.getId(),
                         productId
                 )
+
                 .orElseThrow(() ->
+
                         new WishlistItemNotFoundException(
                                 "Product not found in your wishlist"
                         )
@@ -424,7 +667,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 14. CLEAR CUSTOMER WISHLIST
+    // 16. CLEAR CUSTOMER WISHLIST
     // ==========================================
 
     @Transactional
@@ -443,7 +686,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 15. COUNT WISHLIST PRODUCTS
+    // 17. COUNT WISHLIST PRODUCTS
     // ==========================================
 
     @Transactional(readOnly = true)
@@ -461,7 +704,7 @@ public class WishlistService {
 
 
     // ==========================================
-    // 16. CHECK IF PRODUCT EXISTS IN WISHLIST
+    // 18. CHECK IF PRODUCT EXISTS IN WISHLIST
     // ==========================================
 
     @Transactional(readOnly = true)
@@ -477,76 +720,85 @@ public class WishlistService {
         Customer customer = findCustomer(email);
 
         return wishlistRepository
+
                 .existsByCustomerIdAndProductId(
                         customer.getId(),
                         productId
                 );
     }
-    
- // ==========================================
- // 17. MOVE WISHLIST PRODUCT TO CART
- // ==========================================
-
- @Transactional
- @PreAuthorize(
-     "hasRole('CUSTOMER') and #p0 == authentication.name"
- )
- public CartResponse moveToCart(
-         String email,
-         Long productId) {
-
-     // Validate product ID
-
-     validateProductId(productId);
 
 
-     // Find authenticated customer with write lock
+    // ==========================================
+    // 19. MOVE WISHLIST PRODUCT TO CART
+    // ==========================================
 
-     Customer customer =
-             findCustomerForUpdate(email);
-
-
-     // Find customer-owned wishlist entry
-
-     Wishlist wishlist = wishlistRepository
-             .findByCustomerIdAndProductId(
-                     customer.getId(),
-                     productId
-             )
-             .orElseThrow(() ->
-                     new WishlistItemNotFoundException(
-                             "Product not found in your wishlist"
-                     )
-             );
+    @Transactional
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
+    public CartResponse moveToCart(
+            String email,
+            Long productId) {
 
 
-     // Create cart request
+        // Validate product ID
 
-     AddCartItemRequest cartRequest =
-             new AddCartItemRequest();
-
-     cartRequest.setProductId(productId);
-
-     cartRequest.setQuantity(1);
+        validateProductId(productId);
 
 
-     // Add product to shopping cart
+        // Find authenticated customer with write lock
 
-     CartResponse cartResponse =
-             cartService.addItemToCart(
-                     email,
-                     cartRequest
-             );
+        Customer customer =
+                findCustomerForUpdate(email);
 
 
-     // Remove product from wishlist
+        // Find customer-owned wishlist entry
 
-     wishlistRepository.delete(wishlist);
+        Wishlist wishlist = wishlistRepository
+
+                .findByCustomerIdAndProductId(
+                        customer.getId(),
+                        productId
+                )
+
+                .orElseThrow(() ->
+
+                        new WishlistItemNotFoundException(
+                                "Product not found in your wishlist"
+                        )
+                );
 
 
-     // Return updated shopping cart
+        // Create cart request
 
-     return cartResponse;
- }
+        AddCartItemRequest cartRequest =
+                new AddCartItemRequest();
+
+        cartRequest.setProductId(productId);
+
+        cartRequest.setQuantity(1);
+
+
+        // Add product to cart.
+        // CartService validates inventory and calculates
+        // the latest effective product price.
+
+        CartResponse cartResponse =
+                cartService.addItemToCart(
+                        email,
+                        cartRequest
+                );
+
+
+        // Remove product from wishlist only after
+        // the cart operation succeeds.
+
+        wishlistRepository.delete(wishlist);
+
+
+        // Return updated shopping cart
+
+        return cartResponse;
+    }
 
 }

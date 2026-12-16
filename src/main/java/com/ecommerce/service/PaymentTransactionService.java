@@ -254,39 +254,53 @@ public class PaymentTransactionService {
     // 8. VALIDATE INVENTORY RESERVATIONS
     // ==========================================
 
-    private void validateStockReservations(Order order) {
+ private void validateStockReservations(
+         Order order,
+         boolean enforceExpiration) {
 
-        var reservations = stockReservationRepository
-                .findByOrderIdForUpdate(order.getId());
+     List<StockReservation> reservations =
+             stockReservationRepository
+                     .findByOrderIdForUpdate(
+                             order.getId()
+                     );
 
-        if (reservations.isEmpty()) {
+     if (reservations.isEmpty()) {
 
-            throw new PaymentProcessingException(
-                    "Order inventory reservations are missing"
-            );
-        }
+         throw new PaymentProcessingException(
+                 "Order inventory reservations are missing"
+         );
+     }
 
-        LocalDateTime currentTime = LocalDateTime.now();
+     LocalDateTime currentTime =
+             LocalDateTime.now();
 
-        for (var reservation : reservations) {
+     for (StockReservation reservation : reservations) {
 
-            if (reservation.getReservationStatus()
-                    != ReservationStatus.RESERVED) {
+         if (reservation.getReservationStatus()
+                 != ReservationStatus.RESERVED) {
 
-                throw new PaymentProcessingException(
-                        "Order inventory reservation is invalid"
-                );
-            }
+             throw new PaymentProcessingException(
+                     "Order inventory reservation is invalid"
+             );
+         }
 
-            if (!reservation.getExpiresAt()
-                    .isAfter(currentTime)) {
+         if (reservation.getExpiresAt() == null) {
 
-                throw new PaymentProcessingException(
-                        "Order inventory reservation has expired"
-                );
-            }
-        }
-    }
+             throw new PaymentProcessingException(
+                     "Inventory reservation expiration is missing"
+             );
+         }
+
+         if (enforceExpiration
+                 && !reservation.getExpiresAt()
+                         .isAfter(currentTime)) {
+
+             throw new PaymentProcessingException(
+                     "Order inventory reservation has expired"
+             );
+         }
+     }
+ }
 
 
     // ==========================================
@@ -487,7 +501,7 @@ public class PaymentTransactionService {
             transaction = createTransaction(payment, 1);
         }
 
-        validateStockReservations(order);
+        validateStockReservations(order, true);
 
         return new PaymentPreparation(
                 order.getId(),
@@ -684,10 +698,45 @@ public class PaymentTransactionService {
 
         // 7. Save gateway identifier
 
+     // 7. Validate gateway payment association
+
+        validateGatewayPaymentAssociation(
+                order,
+                payment,
+                transaction,
+                paymentIntent
+        );
+
+        // Validate internal payment pricing snapshots.
+
+        if (payment.getAmount().compareTo(
+                order.getTotalAmount()) != 0
+
+                || transaction.getAmount().compareTo(
+                        payment.getAmount()) != 0) {
+
+            throw new PaymentProcessingException(
+                    "Internal payment amount mismatch"
+            );
+        }
+
+        if (!payment.getCurrency().equalsIgnoreCase(
+                order.getCurrency())
+
+                || !transaction.getCurrency().equalsIgnoreCase(
+                        payment.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Internal payment currency mismatch"
+            );
+        }
+
+        // Save verified gateway identifier.
+
         transaction.setGatewayPaymentIntentId(
                 paymentIntent.getId()
         );
-
+        
         PaymentTransactionStatus gatewayStatus =
                 mapStripeStatus(paymentIntent.getStatus());
 
@@ -1126,7 +1175,7 @@ public class PaymentTransactionService {
             );
         }
 
-        validateStockReservations(order);
+        validateStockReservations(order, false);
 
         LocalDateTime currentTime =
                 LocalDateTime.now();

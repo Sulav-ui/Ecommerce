@@ -15,53 +15,72 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 @Entity
-@Table(name = "orders",
-uniqueConstraints = {
-    @UniqueConstraint(
-        name = "uk_order_customer_idempotency",
-        columnNames = {
-            "customer_id",
-            "idempotency_key"
-        }
-    )
-})
+@Table(
+    name = "orders",
+    uniqueConstraints = {
+        @UniqueConstraint(
+            name = "uk_order_customer_idempotency",
+            columnNames = {
+                "customer_id",
+                "idempotency_key"
+            }
+        )
+    }
+)
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 public class Order {
 
+
+    // ==========================================
+    // 1. ORDER IDENTIFICATION
+    // ==========================================
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true,
-            length = 50, updatable = false)
+    @Column(
+        nullable = false,
+        unique = true,
+        length = 50,
+        updatable = false
+    )
     private String orderNumber;
 
-    @Column(name = "idempotency_key",
-            nullable = false,
-            length = 100,
-            updatable = false)
+    @Column(
+        name = "idempotency_key",
+        nullable = false,
+        length = 100,
+        updatable = false
+    )
     private String idempotencyKey;
 
-    @Column(name = "checkout_address_id",
-            nullable = false,
-            updatable = false)
+    @Column(
+        name = "checkout_address_id",
+        nullable = false,
+        updatable = false
+    )
     private Long checkoutAddressId;
 
+
     // ==========================================
-    // CUSTOMER RELATIONSHIP
+    // 2. CUSTOMER RELATIONSHIP
     // ==========================================
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "customer_id",
-            nullable = false, updatable = false)
+    @JoinColumn(
+        name = "customer_id",
+        nullable = false,
+        updatable = false
+    )
     private Customer customer;
 
 
     // ==========================================
-    // CUSTOMER INFORMATION SNAPSHOT
+    // 3. CUSTOMER INFORMATION SNAPSHOT
     // ==========================================
 
     @Column(nullable = false, length = 100)
@@ -75,28 +94,107 @@ public class Order {
 
 
     // ==========================================
-    // PRICING INFORMATION
+    // 4. PRODUCT PRICING SNAPSHOT
     // ==========================================
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    // Merchandise total before product discounts
+
+    @Column(
+        name = "original_subtotal",
+        precision = 19,
+        scale = 2,
+        updatable = false
+    )
+    private BigDecimal originalSubtotal;
+
+
+    // Total savings from product discounts
+
+    @Column(
+        name = "product_discount_amount",
+        precision = 19,
+        scale = 2,
+        updatable = false
+    )
+    private BigDecimal productDiscountAmount;
+
+
+    // Merchandise total after product discounts
+
+    @Column(
+        nullable = false,
+        precision = 19,
+        scale = 2
+    )
     private BigDecimal subtotal;
 
-    // Applied coupon code snapshot
-    @Column(name = "coupon_code",
-            length = 50,
-            updatable = false)
+
+    // ==========================================
+    // 5. COUPON DISCOUNT INFORMATION
+    // ==========================================
+
+    @Column(
+        name = "coupon_code",
+        length = 50,
+        updatable = false
+    )
     private String couponCode;
 
-    @Column(nullable = false, precision = 19, scale = 2)
-    private BigDecimal discountAmount = BigDecimal.ZERO;
 
-    @Column(nullable = false, precision = 19, scale = 2)
-    private BigDecimal shippingCharge = BigDecimal.ZERO;
+    // Coupon discount only
 
-    @Column(nullable = false, precision = 19, scale = 2)
-    private BigDecimal taxAmount = BigDecimal.ZERO;
+    @Column(
+        nullable = false,
+        precision = 19,
+        scale = 2
+    )
+    private BigDecimal discountAmount =
+            BigDecimal.ZERO.setScale(2);
 
-    @Column(nullable = false, precision = 19, scale = 2)
+
+    // ==========================================
+    // 6. SHIPPING AND TAX INFORMATION
+    // ==========================================
+
+    @Column(
+        nullable = false,
+        precision = 19,
+        scale = 2
+    )
+    private BigDecimal shippingCharge =
+            BigDecimal.ZERO.setScale(2);
+
+    @Column(
+        nullable = false,
+        precision = 19,
+        scale = 2
+    )
+    private BigDecimal taxAmount =
+            BigDecimal.ZERO.setScale(2);
+
+
+    // ==========================================
+    // 7. FINAL PRICING INFORMATION
+    // ==========================================
+
+    // Combined product and coupon savings
+
+    @Column(
+        name = "total_savings",
+        precision = 19,
+        scale = 2,
+        updatable = false
+    )
+    private BigDecimal totalSavings;
+
+
+    // Final amount payable by customer
+
+    @Column(
+        nullable = false,
+        precision = 19,
+        scale = 2
+    )
     private BigDecimal totalAmount;
 
     @Column(nullable = false, length = 3)
@@ -104,7 +202,7 @@ public class Order {
 
 
     // ==========================================
-    // ORDER STATUS
+    // 8. ORDER STATUS
     // ==========================================
 
     @Enumerated(EnumType.STRING)
@@ -114,7 +212,7 @@ public class Order {
 
 
     // ==========================================
-    // PAYMENT INFORMATION
+    // 9. PAYMENT INFORMATION
     // ==========================================
 
     @Enumerated(EnumType.STRING)
@@ -128,7 +226,7 @@ public class Order {
 
 
     // ==========================================
-    // CANCELLATION INFORMATION
+    // 10. CANCELLATION INFORMATION
     // ==========================================
 
     @Column(length = 500)
@@ -138,7 +236,7 @@ public class Order {
 
 
     // ==========================================
-    // ORDER LIFECYCLE TIMESTAMPS
+    // 11. ORDER LIFECYCLE TIMESTAMPS
     // ==========================================
 
     private LocalDateTime placedAt;
@@ -155,7 +253,7 @@ public class Order {
 
 
     // ==========================================
-    // AUDIT TIMESTAMPS
+    // 12. AUDIT TIMESTAMPS
     // ==========================================
 
     @Column(nullable = false, updatable = false)
@@ -166,7 +264,7 @@ public class Order {
 
 
     // ==========================================
-    // ENTITY LIFECYCLE METHODS
+    // 13. ENTITY LIFECYCLE METHODS
     // ==========================================
 
     @PrePersist
@@ -175,12 +273,125 @@ public class Order {
         LocalDateTime now = LocalDateTime.now();
 
         this.createdAt = now;
+
         this.updatedAt = now;
+
+        initializePricingDefaults();
     }
+
 
     @PreUpdate
     public void onUpdate() {
 
         this.updatedAt = LocalDateTime.now();
     }
+
+
+    // ==========================================
+    // 14. INITIALIZE PRICING DEFAULTS
+    // ==========================================
+
+    private void initializePricingDefaults() {
+
+        BigDecimal zero =
+                BigDecimal.ZERO.setScale(2);
+
+
+        // Initialize coupon discount
+
+        if (this.discountAmount == null) {
+
+            this.discountAmount = zero;
+        }
+
+
+        // Initialize shipping charge
+
+        if (this.shippingCharge == null) {
+
+            this.shippingCharge = zero;
+        }
+
+
+        // Initialize tax amount
+
+        if (this.taxAmount == null) {
+
+            this.taxAmount = zero;
+        }
+
+
+        // Support existing checkout logic during
+        // product pricing integration.
+
+        if (this.originalSubtotal == null) {
+
+            this.originalSubtotal = this.subtotal;
+        }
+
+
+        // Initialize product discount amount
+
+        if (this.productDiscountAmount == null) {
+
+            if (this.originalSubtotal != null
+                    && this.subtotal != null) {
+
+                this.productDiscountAmount =
+                        this.originalSubtotal.subtract(
+                                this.subtotal
+                        );
+
+            } else {
+
+                this.productDiscountAmount = zero;
+            }
+        }
+
+
+        // Initialize combined savings
+
+        if (this.totalSavings == null) {
+
+            this.totalSavings =
+                    this.productDiscountAmount.add(
+                            this.discountAmount
+                    );
+        }
+
+
+        // Initialize currency
+
+        if (this.currency == null
+                || this.currency.isBlank()) {
+
+            this.currency = "USD";
+        }
+    }
+
+
+    // ==========================================
+    // 15. PRICING HELPER METHODS
+    // ==========================================
+
+    public boolean hasProductDiscount() {
+
+        return this.productDiscountAmount != null
+                && this.productDiscountAmount.signum() > 0;
+    }
+
+
+    public boolean hasCouponDiscount() {
+
+        return this.discountAmount != null
+                && this.discountAmount.signum() > 0;
+    }
+
+
+    public boolean hasAnyDiscount() {
+
+        return hasProductDiscount()
+                || hasCouponDiscount();
+    }
+
 }

@@ -1,8 +1,12 @@
 package com.ecommerce.service;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.ecommerce.entity.Cart;
 import com.ecommerce.entity.CartItem;
@@ -23,75 +27,146 @@ import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.exception.ProductUnavailableException;
 import com.ecommerce.exception.InventoryNotFoundException;
 import com.ecommerce.exception.InsufficientStockException;
-import java.util.Optional;
-
-import org.springframework.transaction.annotation.Transactional;
 
 import com.ecommerce.dto.AddCartItemRequest;
-
-import java.math.BigDecimal;
-import java.util.List;
-
+import com.ecommerce.dto.UpdateCartItemRequest;
 import com.ecommerce.dto.CartItemResponse;
 import com.ecommerce.dto.CartResponse;
 
-import com.ecommerce.dto.UpdateCartItemRequest;
 
 @Service
 public class CartService {
 
+
+    // ==========================================
+    // 1. CONSTANTS
+    // ==========================================
+
+    private static final BigDecimal ZERO =
+            BigDecimal.ZERO.setScale(2);
+
+    private static final String CURRENCY = "USD";
+
+
+    // ==========================================
+    // 2. DEPENDENCIES
+    // ==========================================
+
     private final CartRepository cartRepository;
+
     private final CartItemRepository cartItemRepository;
+
     private final CustomerRepository customerRepository;
+
     private final ProductRepository productRepository;
+
     private final InventoryRepository inventoryRepository;
 
-    // Constructor injection
+    private final ProductPricingService productPricingService;
+
+
+    // ==========================================
+    // 3. CONSTRUCTOR INJECTION
+    // ==========================================
+
     public CartService(
+
             CartRepository cartRepository,
+
             CartItemRepository cartItemRepository,
+
             CustomerRepository customerRepository,
+
             ProductRepository productRepository,
-            InventoryRepository inventoryRepository) {
+
+            InventoryRepository inventoryRepository,
+
+            ProductPricingService productPricingService
+    ) {
 
         this.cartRepository = cartRepository;
+
         this.cartItemRepository = cartItemRepository;
+
         this.customerRepository = customerRepository;
+
         this.productRepository = productRepository;
+
         this.inventoryRepository = inventoryRepository;
+
+        this.productPricingService = productPricingService;
     }
 
-    // 1. Retrieve authenticated customer
-    private Customer getCustomerByEmail(String email) {
+
+    // ==========================================
+    // 4. RETRIEVE AUTHENTICATED CUSTOMER
+    // ==========================================
+
+    private Customer getCustomerByEmail(
+            String email
+    ) {
 
         return customerRepository.findByEmail(email)
+
                 .orElseThrow(() ->
+
                         new InvalidCredentialsException(
-                                "Authentication required"));
+                                "Authentication required"
+                        )
+                );
     }
 
-    // 2. Retrieve and lock customer
-    private Customer getCustomerForUpdate(String email) {
+
+    // ==========================================
+    // 5. RETRIEVE AND LOCK CUSTOMER
+    // ==========================================
+
+    private Customer getCustomerForUpdate(
+            String email
+    ) {
 
         return customerRepository.findByEmailForUpdate(email)
+
                 .orElseThrow(() ->
+
                         new InvalidCredentialsException(
-                                "Authentication required"));
+                                "Authentication required"
+                        )
+                );
     }
 
-    // 3. Retrieve existing cart
-    private Cart findCartOrThrow(Long customerId) {
+
+    // ==========================================
+    // 6. RETRIEVE EXISTING CART
+    // ==========================================
+
+    private Cart findCartOrThrow(
+            Long customerId
+    ) {
 
         return cartRepository.findByCustomerId(customerId)
+
                 .orElseThrow(() ->
+
                         new CartNotFoundException(
-                                "Shopping cart not found"));
+                                "Shopping cart not found"
+                        )
+                );
     }
 
-    // 4. Retrieve or create cart
-    private Cart getOrCreateCart(Customer customer) {
 
-        return cartRepository.findByCustomerId(customer.getId())
+    // ==========================================
+    // 7. RETRIEVE OR CREATE CART
+    // ==========================================
+
+    private Cart getOrCreateCart(
+            Customer customer
+    ) {
+
+        return cartRepository.findByCustomerId(
+                customer.getId()
+        )
+
                 .orElseGet(() -> {
 
                     Cart cart = new Cart();
@@ -102,371 +177,895 @@ public class CartService {
                 });
     }
 
-    // 5. Retrieve cart item with ownership validation
+
+    // ==========================================
+    // 8. RETRIEVE OWNED CART ITEM
+    // ==========================================
+
     private CartItem findOwnedCartItem(
-            Long itemId, Long cartId) {
+
+            Long itemId,
+
+            Long cartId
+    ) {
 
         return cartItemRepository
+
                 .findByIdAndCartId(itemId, cartId)
+
                 .orElseThrow(() ->
+
                         new CartItemNotFoundException(
-                                "Cart item not found"));
+                                "Cart item not found"
+                        )
+                );
     }
 
-    // 6. Retrieve available product
-    private Product findAvailableProduct(Long productId) {
+
+    // ==========================================
+    // 9. RETRIEVE AVAILABLE PRODUCT
+    // ==========================================
+
+    private Product findAvailableProduct(
+            Long productId
+    ) {
 
         Product product = productRepository
+
                 .findByIdAndDeletedFalse(productId)
+
                 .orElseThrow(() ->
+
                         new ProductNotFoundException(
-                                "Product not found"));
+                                "Product not found"
+                        )
+                );
 
         if (!isProductAvailable(product)) {
 
             throw new ProductUnavailableException(
-                    "Product is not available for purchase");
+                    "Product is not available for purchase"
+            );
         }
 
         return product;
     }
 
-    // 7. Check product and category availability
-    private boolean isProductAvailable(Product product) {
+
+    // ==========================================
+    // 10. CHECK PRODUCT AVAILABILITY
+    // ==========================================
+
+    private boolean isProductAvailable(
+            Product product
+    ) {
 
         return product.isActive()
+
                 && !product.isDeleted()
+
                 && product.getCategory().isActive()
+
                 && !product.getCategory().isDeleted();
     }
 
-    // 8. Validate requested quantity
-    private void validateQuantity(Integer quantity) {
+
+    // ==========================================
+    // 11. VALIDATE QUANTITY
+    // ==========================================
+
+    private void validateQuantity(
+            Integer quantity
+    ) {
 
         if (quantity == null || quantity <= 0) {
 
             throw new IllegalArgumentException(
-                    "Quantity must be greater than zero");
+                    "Quantity must be greater than zero"
+            );
         }
     }
 
-    // 9. Validate available inventory
+
+    // ==========================================
+    // 12. VALIDATE AVAILABLE STOCK
+    // ==========================================
+
     private void validateAvailableStock(
-            Long productId, int quantity) {
+
+            Long productId,
+
+            int quantity
+    ) {
 
         Inventory inventory = inventoryRepository
+
                 .findByProductId(productId)
+
                 .orElseThrow(() ->
+
                         new InventoryNotFoundException(
-                                "Inventory not found for this product"));
+                                "Inventory not found for this product"
+                        )
+                );
 
         if (quantity > inventory.getAvailableQuantity()) {
 
             throw new InsufficientStockException(
-                    "Insufficient available stock");
+                    "Insufficient available stock"
+            );
         }
     }
 
-    // 10. Update cart timestamp
-    private void updateCartTimestamp(Cart cart) {
 
-        cart.setUpdatedAt(LocalDateTime.now());
+    // ==========================================
+    // 13. UPDATE CART TIMESTAMP
+    // ==========================================
+
+    private void updateCartTimestamp(
+            Cart cart
+    ) {
+
+        cart.setUpdatedAt(
+                LocalDateTime.now()
+        );
 
         cartRepository.saveAndFlush(cart);
     }
-    
+
+
+    // ==========================================
+    // 14. ADD ITEM TO CART
+    // ==========================================
+
     @Transactional
     public CartResponse addItemToCart(
-            String email, AddCartItemRequest request) {
+
+            String email,
+
+            AddCartItemRequest request
+    ) {
 
         Long productId = request.getProductId();
+
         Integer quantity = request.getQuantity();
 
-        // 1. Validate product ID
+
+        // Validate product ID
+
         if (productId == null || productId <= 0) {
 
             throw new IllegalArgumentException(
-                    "Product ID must be positive");
+                    "Product ID must be positive"
+            );
         }
 
-        // 2. Validate requested quantity
+
+        // Validate requested quantity
+
         validateQuantity(quantity);
 
-        // 3. Retrieve and lock authenticated customer
-        Customer customer = getCustomerForUpdate(email);
 
-        // 4. Verify product availability
-        Product product = findAvailableProduct(productId);
+        // Retrieve and lock authenticated customer
 
-        // 5. Retrieve or create shopping cart
-        Cart cart = getOrCreateCart(customer);
+        Customer customer =
+                getCustomerForUpdate(email);
 
-        // 6. Check whether product already exists in cart
+
+        // Verify product availability
+
+        Product product =
+                findAvailableProduct(productId);
+
+
+        // Retrieve or create shopping cart
+
+        Cart cart =
+                getOrCreateCart(customer);
+
+
+        // Check whether product already exists
+
         Optional<CartItem> existingItem =
-                cartItemRepository.findByCartIdAndProductId(
-                        cart.getId(), productId);
+                cartItemRepository
+
+                        .findByCartIdAndProductId(
+
+                                cart.getId(),
+
+                                productId
+                        );
 
         if (existingItem.isPresent()) {
 
-            CartItem cartItem = existingItem.get();
+            CartItem cartItem =
+                    existingItem.get();
+
 
             // Prevent integer overflow
+
             if (quantity > Integer.MAX_VALUE
                     - cartItem.getQuantity()) {
 
                 throw new IllegalArgumentException(
-                        "Cart quantity exceeds the maximum allowed limit");
+                        "Cart quantity exceeds the "
+                                + "maximum allowed limit"
+                );
             }
 
+
             // Calculate combined quantity
+
             int newQuantity =
                     cartItem.getQuantity() + quantity;
 
-            // Validate combined quantity against stock
-            validateAvailableStock(productId, newQuantity);
+
+            // Validate combined quantity
+
+            validateAvailableStock(
+                    productId,
+                    newQuantity
+            );
+
 
             // Update existing cart item
+
             cartItem.setQuantity(newQuantity);
 
             cartItemRepository.saveAndFlush(cartItem);
 
         } else {
 
+
             // Validate available stock
-            validateAvailableStock(productId, quantity);
+
+            validateAvailableStock(
+                    productId,
+                    quantity
+            );
+
 
             // Create new cart item
+
             CartItem cartItem = new CartItem();
 
             cartItem.setCart(cart);
+
             cartItem.setProduct(product);
+
             cartItem.setQuantity(quantity);
 
             cartItemRepository.saveAndFlush(cartItem);
         }
 
-        // 7. Update cart modification timestamp
+
+        // Update cart modification timestamp
+
         updateCartTimestamp(cart);
+
+
+        // Return cart with current effective prices
 
         return mapToCartResponse(cart);
     }
-    
-    private CartItemResponse mapToCartItemResponse(
-            CartItem cartItem) {
 
-        Product product = cartItem.getProduct();
+
+    // ==========================================
+    // 15. MAP CART ITEM RESPONSE
+    // ==========================================
+
+    private CartItemResponse mapToCartItemResponse(
+
+            CartItem cartItem,
+
+            LocalDateTime pricingTime
+    ) {
+
+        Product product =
+                cartItem.getProduct();
+
+        int quantity =
+                cartItem.getQuantity();
+
 
         // Retrieve available inventory
-        int availableQuantity = inventoryRepository
-                .findByProductId(product.getId())
-                .map(Inventory::getAvailableQuantity)
-                .orElse(0);
 
-        // Calculate item subtotal
-        BigDecimal subtotal = product.getPrice()
-                .multiply(BigDecimal.valueOf(
-                        cartItem.getQuantity()));
+        int availableQuantity =
+                inventoryRepository
+
+                        .findByProductId(product.getId())
+
+                        .map(Inventory::getAvailableQuantity)
+
+                        .orElse(0);
+
+
+        // Retrieve original product price
+
+        BigDecimal originalUnitPrice =
+                productPricingService.getOriginalPrice(
+                        product
+                );
+
+
+        // Calculate current effective selling price
+
+        BigDecimal effectiveUnitPrice =
+                productPricingService.getEffectivePrice(
+
+                        product,
+
+                        pricingTime
+                );
+
+
+        // Retrieve effective discount percentage
+
+        BigDecimal discountPercentage =
+                productPricingService
+                        .getEffectiveDiscountPercentage(
+
+                                product,
+
+                                pricingTime
+                        );
+
+
+        // Calculate discount amount per unit
+
+        BigDecimal discountAmount =
+                originalUnitPrice.subtract(
+                        effectiveUnitPrice
+                );
+
+
+        // Check whether discount is currently effective
+
+        boolean discountEffective =
+                productPricingService.isDiscountEffective(
+
+                        product,
+
+                        pricingTime
+                );
+
+
+        // Calculate original subtotal
+
+        BigDecimal originalSubtotal =
+                originalUnitPrice.multiply(
+                        BigDecimal.valueOf(quantity)
+                );
+
+
+        // Calculate discounted subtotal
+
+        BigDecimal subtotal =
+                effectiveUnitPrice.multiply(
+                        BigDecimal.valueOf(quantity)
+                );
+
+
+        // Calculate total savings for this cart item
+
+        BigDecimal totalSavings =
+                originalSubtotal.subtract(subtotal);
+
 
         // Check product availability
+
         boolean productAvailable =
                 isProductAvailable(product);
 
-        // Check sufficient stock
+
+        // Check sufficient inventory
+
         boolean sufficientStock =
-                availableQuantity >= cartItem.getQuantity();
+                availableQuantity >= quantity;
+
 
         // Map entity to response DTO
-        CartItemResponse response = new CartItemResponse();
+
+        CartItemResponse response =
+                new CartItemResponse();
+
+
+        // Product information
 
         response.setId(cartItem.getId());
+
         response.setProductId(product.getId());
+
         response.setProductName(product.getName());
+
         response.setSku(product.getSku());
+
         response.setImageUrl(product.getImageUrl());
 
-        response.setUnitPrice(product.getPrice());
-        response.setQuantity(cartItem.getQuantity());
+
+        // Pricing information
+
+        response.setOriginalUnitPrice(
+                originalUnitPrice
+        );
+
+        response.setUnitPrice(
+                effectiveUnitPrice
+        );
+
+        response.setDiscountPercentage(
+                discountPercentage
+        );
+
+        response.setDiscountAmount(
+                discountAmount
+        );
+
+        response.setDiscountEffective(
+                discountEffective
+        );
+
+        response.setQuantity(quantity);
+
+        response.setOriginalSubtotal(
+                originalSubtotal
+        );
+
         response.setSubtotal(subtotal);
 
-        response.setAvailableQuantity(availableQuantity);
-        response.setProductAvailable(productAvailable);
-        response.setSufficientStock(sufficientStock);
+        response.setTotalSavings(totalSavings);
 
-        response.setCreatedAt(cartItem.getCreatedAt());
-        response.setUpdatedAt(cartItem.getUpdatedAt());
+
+        // Inventory information
+
+        response.setAvailableQuantity(
+                availableQuantity
+        );
+
+        response.setProductAvailable(
+                productAvailable
+        );
+
+        response.setSufficientStock(
+                sufficientStock
+        );
+
+
+        // Audit information
+
+        response.setCreatedAt(
+                cartItem.getCreatedAt()
+        );
+
+        response.setUpdatedAt(
+                cartItem.getUpdatedAt()
+        );
 
         return response;
     }
-    
-    private CartResponse mapToCartResponse(Cart cart) {
 
-        // Retrieve all cart items
-        List<CartItemResponse> items = cartItemRepository
-                .findByCartIdOrderByIdAsc(cart.getId())
-                .stream()
-                .map(this::mapToCartItemResponse)
-                .toList();
+
+    // ==========================================
+    // 16. MAP COMPLETE CART RESPONSE
+    // ==========================================
+
+    private CartResponse mapToCartResponse(
+            Cart cart
+    ) {
+
+
+        // Use a single pricing timestamp for all items
+
+        LocalDateTime pricingTime =
+                LocalDateTime.now();
+
+
+        // Retrieve and map all cart items
+
+        List<CartItemResponse> items =
+                cartItemRepository
+
+                        .findByCartIdOrderByIdAsc(
+                                cart.getId()
+                        )
+
+                        .stream()
+
+                        .map(item ->
+
+                                mapToCartItemResponse(
+
+                                        item,
+
+                                        pricingTime
+                                )
+                        )
+
+                        .toList();
+
 
         // Calculate total quantity
+
         long totalQuantity = items.stream()
-                .mapToLong(CartItemResponse::getQuantity)
+
+                .mapToLong(
+                        CartItemResponse::getQuantity
+                )
+
                 .sum();
 
-        // Calculate total cart amount
-        BigDecimal totalAmount = items.stream()
-                .map(CartItemResponse::getSubtotal)
-                .reduce(
-                        BigDecimal.ZERO.setScale(2),
-                        BigDecimal::add
-                );
+
+        // Calculate original cart amount
+
+        BigDecimal originalTotalAmount =
+                items.stream()
+
+                        .map(
+                                CartItemResponse
+                                        ::getOriginalSubtotal
+                        )
+
+                        .reduce(
+                                ZERO,
+                                BigDecimal::add
+                        );
+
+
+        // Calculate total product discount savings
+
+        BigDecimal totalProductSavings =
+                items.stream()
+
+                        .map(
+                                CartItemResponse
+                                        ::getTotalSavings
+                        )
+
+                        .reduce(
+                                ZERO,
+                                BigDecimal::add
+                        );
+
+
+        // Calculate discounted cart amount
+
+        BigDecimal totalAmount =
+                items.stream()
+
+                        .map(
+                                CartItemResponse
+                                        ::getSubtotal
+                        )
+
+                        .reduce(
+                                ZERO,
+                                BigDecimal::add
+                        );
+
 
         // Determine checkout eligibility
-        boolean checkoutEligible = !items.isEmpty()
-                && items.stream().allMatch(item ->
-                        item.isProductAvailable()
-                        && item.isSufficientStock());
+
+        boolean checkoutEligible =
+                !items.isEmpty()
+
+                        && items.stream().allMatch(item ->
+
+                                item.isProductAvailable()
+
+                                        && item.isSufficientStock()
+
+                                        && item.getUnitPrice()
+                                                .signum() > 0
+                        );
+
 
         // Build cart response
-        CartResponse response = new CartResponse();
+
+        CartResponse response =
+                new CartResponse();
 
         response.setId(cart.getId());
-        response.setItems(items);
-        response.setTotalItems(items.size());
-        response.setTotalQuantity(totalQuantity);
-        response.setTotalAmount(totalAmount);
-        response.setCheckoutEligible(checkoutEligible);
 
-        response.setCreatedAt(cart.getCreatedAt());
-        response.setUpdatedAt(cart.getUpdatedAt());
+        response.setItems(items);
+
+        response.setTotalItems(items.size());
+
+        response.setTotalQuantity(totalQuantity);
+
+
+        // Pricing information
+
+        response.setOriginalTotalAmount(
+                originalTotalAmount
+        );
+
+        response.setTotalProductSavings(
+                totalProductSavings
+        );
+
+        response.setTotalAmount(totalAmount);
+
+        response.setCurrency(CURRENCY);
+
+
+        // Checkout eligibility
+
+        response.setCheckoutEligible(
+                checkoutEligible
+        );
+
+
+        // Audit information
+
+        response.setCreatedAt(
+                cart.getCreatedAt()
+        );
+
+        response.setUpdatedAt(
+                cart.getUpdatedAt()
+        );
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 17. CREATE EMPTY CART RESPONSE
+    // ==========================================
+
     private CartResponse createEmptyCartResponse() {
 
-        CartResponse response = new CartResponse();
+        CartResponse response =
+                new CartResponse();
 
         response.setId(null);
+
         response.setItems(List.of());
+
         response.setTotalItems(0);
+
         response.setTotalQuantity(0L);
-        response.setTotalAmount(
-                BigDecimal.ZERO.setScale(2));
+
+        response.setOriginalTotalAmount(ZERO);
+
+        response.setTotalProductSavings(ZERO);
+
+        response.setTotalAmount(ZERO);
+
+        response.setCurrency(CURRENCY);
 
         response.setCheckoutEligible(false);
+
         response.setCreatedAt(null);
+
         response.setUpdatedAt(null);
 
         return response;
     }
-    
+
+
+    // ==========================================
+    // 18. GET CUSTOMER CART
+    // ==========================================
+
     @Transactional(readOnly = true)
-    public CartResponse getCart(String email) {
+    public CartResponse getCart(
+            String email
+    ) {
+
 
         // Retrieve authenticated customer
-        Customer customer = getCustomerByEmail(email);
+
+        Customer customer =
+                getCustomerByEmail(email);
+
 
         // Retrieve cart or return empty response
+
         return cartRepository
-                .findByCustomerId(customer.getId())
+
+                .findByCustomerId(
+                        customer.getId()
+                )
+
                 .map(this::mapToCartResponse)
+
                 .orElseGet(this::createEmptyCartResponse);
     }
-    
+
+
+    // ==========================================
+    // 19. UPDATE CART ITEM QUANTITY
+    // ==========================================
+
     @Transactional
     public CartResponse updateCartItemQuantity(
-            String email,
-            Long itemId,
-            UpdateCartItemRequest request) {
 
-        // 1. Validate cart item ID
+            String email,
+
+            Long itemId,
+
+            UpdateCartItemRequest request
+    ) {
+
+
+        // Validate cart item ID
+
         if (itemId == null || itemId <= 0) {
 
             throw new IllegalArgumentException(
-                    "Cart item ID must be positive");
+                    "Cart item ID must be positive"
+            );
         }
 
-        // 2. Validate requested quantity
-        Integer quantity = request.getQuantity();
+
+        // Validate requested quantity
+
+        Integer quantity =
+                request.getQuantity();
 
         validateQuantity(quantity);
 
-        // 3. Retrieve and lock authenticated customer
-        Customer customer = getCustomerForUpdate(email);
 
-        // 4. Retrieve customer's cart
-        Cart cart = findCartOrThrow(customer.getId());
+        // Retrieve and lock authenticated customer
 
-        // 5. Retrieve cart item with ownership validation
-        CartItem cartItem = findOwnedCartItem(
-                itemId, cart.getId());
+        Customer customer =
+                getCustomerForUpdate(email);
 
-        // 6. Verify product availability
-        Product product = findAvailableProduct(
-                cartItem.getProduct().getId());
 
-        // 7. Validate requested quantity against inventory
-        validateAvailableStock(product.getId(), quantity);
+        // Retrieve customer's cart
 
-        // 8. Replace existing quantity
+        Cart cart =
+                findCartOrThrow(
+                        customer.getId()
+                );
+
+
+        // Retrieve cart item with ownership validation
+
+        CartItem cartItem =
+                findOwnedCartItem(
+
+                        itemId,
+
+                        cart.getId()
+                );
+
+
+        // Verify product availability
+
+        Product product =
+                findAvailableProduct(
+                        cartItem.getProduct().getId()
+                );
+
+
+        // Validate requested quantity against inventory
+
+        validateAvailableStock(
+
+                product.getId(),
+
+                quantity
+        );
+
+
+        // Replace existing quantity
+
         cartItem.setQuantity(quantity);
 
-        // 9. Save updated cart item
+
+        // Save updated cart item
+
         cartItemRepository.saveAndFlush(cartItem);
 
-        // 10. Update cart timestamp
+
+        // Update cart timestamp
+
         updateCartTimestamp(cart);
 
-        // 11. Return updated shopping cart
+
+        // Return updated cart with current pricing
+
         return mapToCartResponse(cart);
     }
-    
+
+
+    // ==========================================
+    // 20. REMOVE CART ITEM
+    // ==========================================
+
     @Transactional
     public CartResponse removeCartItem(
-            String email, Long itemId) {
 
-        // 1. Validate cart item ID
+            String email,
+
+            Long itemId
+    ) {
+
+
+        // Validate cart item ID
+
         if (itemId == null || itemId <= 0) {
 
             throw new IllegalArgumentException(
-                    "Cart item ID must be positive");
+                    "Cart item ID must be positive"
+            );
         }
 
-        // 2. Retrieve and lock authenticated customer
-        Customer customer = getCustomerForUpdate(email);
 
-        // 3. Retrieve customer's cart
-        Cart cart = findCartOrThrow(customer.getId());
+        // Retrieve and lock authenticated customer
 
-        // 4. Retrieve cart item with ownership validation
-        CartItem cartItem = findOwnedCartItem(
-                itemId, cart.getId());
+        Customer customer =
+                getCustomerForUpdate(email);
 
-        // 5. Delete cart item
+
+        // Retrieve customer's cart
+
+        Cart cart =
+                findCartOrThrow(
+                        customer.getId()
+                );
+
+
+        // Retrieve cart item with ownership validation
+
+        CartItem cartItem =
+                findOwnedCartItem(
+
+                        itemId,
+
+                        cart.getId()
+                );
+
+
+        // Delete cart item
+
         cartItemRepository.delete(cartItem);
 
-        // 6. Flush deletion to database
+
+        // Flush deletion to database
+
         cartItemRepository.flush();
 
-        // 7. Update cart timestamp
+
+        // Update cart timestamp
+
         updateCartTimestamp(cart);
 
-        // 8. Return updated shopping cart
+
+        // Return updated shopping cart
+
         return mapToCartResponse(cart);
     }
-    
+
+
+    // ==========================================
+    // 21. CLEAR CUSTOMER CART
+    // ==========================================
+
     @Transactional
-    public CartResponse clearCart(String email) {
+    public CartResponse clearCart(
+            String email
+    ) {
 
-        // 1. Retrieve and lock authenticated customer
-        Customer customer = getCustomerForUpdate(email);
 
-        // 2. Retrieve customer's shopping cart
+        // Retrieve and lock authenticated customer
+
+        Customer customer =
+                getCustomerForUpdate(email);
+
+
+        // Retrieve customer's shopping cart
+
         Optional<Cart> optionalCart =
                 cartRepository.findByCustomerId(
-                        customer.getId());
+                        customer.getId()
+                );
 
-        // 3. Return empty response if cart does not exist
+
+        // Return empty response if cart does not exist
+
         if (optionalCart.isEmpty()) {
 
             return createEmptyCartResponse();
@@ -474,24 +1073,37 @@ public class CartService {
 
         Cart cart = optionalCart.get();
 
-        // 4. Check whether cart contains items
+
+        // Check whether cart contains items
+
         if (cartItemRepository.countByCartId(
-                cart.getId()) == 0) {
+                cart.getId()
+        ) == 0) {
 
             return mapToCartResponse(cart);
         }
 
-        // 5. Delete all cart items
-        cartItemRepository.deleteByCartId(cart.getId());
 
-        // 6. Flush deletions to database
+        // Delete all cart items
+
+        cartItemRepository.deleteByCartId(
+                cart.getId()
+        );
+
+
+        // Flush deletions to database
+
         cartItemRepository.flush();
 
-        // 7. Update cart timestamp
+
+        // Update cart timestamp
+
         updateCartTimestamp(cart);
 
-        // 8. Return empty shopping cart
+
+        // Return empty shopping cart
+
         return mapToCartResponse(cart);
     }
-    
+
 }

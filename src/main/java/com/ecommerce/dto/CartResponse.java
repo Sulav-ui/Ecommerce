@@ -19,11 +19,21 @@ public class CartResponse {
 
     private long totalQuantity;
 
+    // Pricing information
+    private BigDecimal originalTotalAmount;
+
+    private BigDecimal totalProductSavings;
+
     private BigDecimal totalAmount;
 
+    private String currency;
+
+    // Checkout eligibility
     private boolean checkoutEligible;
 
+    // Audit information
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
 }

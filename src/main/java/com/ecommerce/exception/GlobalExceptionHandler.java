@@ -5,804 +5,538 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+
+import org.springframework.http.converter.HttpMessageNotReadableException;
+
+import org.springframework.security.access.AccessDeniedException;
+
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+
 @RestControllerAdvice
 public class GlobalExceptionHandler {
-    @ExceptionHandler(DuplicateEmailException.class)
-    public ResponseEntity<ErrorResponse> handleDuplicateEmail(
-            DuplicateEmailException ex,
-            HttpServletRequest request) {
 
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
+
+    // ==========================================
+    // 1. NOT FOUND EXCEPTIONS - 404
+    // ==========================================
+
+    @ExceptionHandler({
+
+        AddressNotFoundException.class,
+
+        CategoryNotFoundException.class,
+
+        ProductNotFoundException.class,
+
+        InventoryNotFoundException.class,
+
+        CartNotFoundException.class,
+
+        CartItemNotFoundException.class,
+
+        OrderNotFoundException.class,
+
+        StockReservationNotFoundException.class,
+
+        PaymentNotFoundException.class,
+
+        PaymentTransactionNotFoundException.class,
+
+        PaymentRefundNotFoundException.class,
+
+        WishlistItemNotFoundException.class,
+
+        ReviewNotFoundException.class,
+
+        CouponNotFoundException.class,
+
+        CouponUsageNotFoundException.class,
+
+        NotificationNotFoundException.class
+
+    })
+    public ResponseEntity<ErrorResponse> handleNotFound(
+
+            Exception ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.NOT_FOUND,
+
                 ex.getMessage(),
-                request.getRequestURI()
+
+                request
         );
 
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
     }
-    
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<ErrorResponse> handleIllegalArgument(
-            IllegalArgumentException ex,
-            HttpServletRequest request) {
 
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.BAD_REQUEST.value(),
-                "Bad Request",
+
+    // ==========================================
+    // 2. CONFLICT EXCEPTIONS - 409
+    // ==========================================
+
+    @ExceptionHandler({
+
+        DuplicateEmailException.class,
+
+        DuplicateCategoryException.class,
+
+        DuplicateSkuException.class,
+
+        InactiveCategoryException.class,
+
+        DuplicateInventoryException.class,
+
+        InsufficientStockException.class,
+
+        InvalidStockOperationException.class,
+
+        ProductUnavailableException.class,
+
+        EmptyCartException.class,
+
+        InvalidOrderStatusException.class,
+
+        OrderCancellationException.class,
+
+        InvalidReservationStatusException.class,
+
+        IdempotencyConflictException.class,
+
+        InvalidPaymentStatusException.class,
+
+        InvalidRefundAmountException.class,
+
+        PaymentProcessingException.class,
+
+        DuplicateWishlistItemException.class,
+
+        DuplicateReviewException.class,
+
+        InvalidReviewStatusException.class,
+
+        DuplicateCouponCodeException.class,
+
+        CouponExpiredException.class,
+
+        CouponNotAvailableException.class,
+
+        CouponUsageLimitExceededException.class,
+
+        CustomerCouponLimitExceededException.class,
+
+        InvalidCouponUsageStatusException.class,
+
+        InvalidNotificationStatusException.class
+
+    })
+    public ResponseEntity<ErrorResponse> handleConflict(
+
+            Exception ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.CONFLICT,
+
                 ex.getMessage(),
-                request.getRequestURI()
+
+                request
         );
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(error);
+
     }
-    
+
+
+    // ==========================================
+    // 3. BAD REQUEST EXCEPTIONS - 400
+    // ==========================================
+
+    @ExceptionHandler({
+
+        IllegalArgumentException.class,
+
+        InvalidPaymentMethodException.class,
+
+        InvalidCouponException.class,
+
+        MinimumOrderAmountException.class,
+
+        InvalidNotificationException.class
+
+    })
+    public ResponseEntity<ErrorResponse> handleBadRequest(
+
+            Exception ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.BAD_REQUEST,
+
+                ex.getMessage(),
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 4. INVALID CREDENTIALS - 401
+    // ==========================================
+
+    @ExceptionHandler(InvalidCredentialsException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidCredentials(
+
+            InvalidCredentialsException ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.UNAUTHORIZED,
+
+                ex.getMessage(),
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 5. UNVERIFIED PURCHASE - 403
+    // ==========================================
+
+    @ExceptionHandler(UnverifiedPurchaseException.class)
+    public ResponseEntity<ErrorResponse> handleUnverifiedPurchase(
+
+            UnverifiedPurchaseException ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.FORBIDDEN,
+
+                ex.getMessage(),
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 6. ACCESS DENIED - 403
+    // ==========================================
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ErrorResponse> handleAccessDenied(
+
+            AccessDeniedException ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.FORBIDDEN,
+
+                "You do not have permission to access this resource",
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 7. PAYMENT GATEWAY EXCEPTION - 502
+    // ==========================================
+
+    @ExceptionHandler(PaymentGatewayException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentGatewayException(
+
+            PaymentGatewayException ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.BAD_GATEWAY,
+
+                "Payment gateway is temporarily unavailable. "
+                + "Please check your payment status before retrying.",
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 8. INVALID WEBHOOK SIGNATURE - 400
+    // ==========================================
+
+    @ExceptionHandler(InvalidWebhookSignatureException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidWebhookSignature(
+
+            InvalidWebhookSignatureException ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.BAD_REQUEST,
+
+                "Invalid webhook signature",
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 9. RESPONSE STATUS EXCEPTION
+    // ==========================================
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ErrorResponse> handleResponseStatusException(
+
+            ResponseStatusException ex,
+
+            HttpServletRequest request
+    ) {
+
+        HttpStatusCode status = ex.getStatusCode();
+
+        String message = ex.getReason();
+
+
+        if (message == null || message.isBlank()) {
+
+            message = resolveReasonPhrase(status);
+
+        }
+
+
+        return buildErrorResponse(
+
+                status,
+
+                message,
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 10. DTO VALIDATION EXCEPTIONS - 400
+    // ==========================================
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, String>> handleValidation(
-            MethodArgumentNotValidException ex) {
+
+            MethodArgumentNotValidException ex
+    ) {
 
         Map<String, String> errors = new HashMap<>();
 
+
         ex.getBindingResult()
+
                 .getFieldErrors()
+
                 .forEach(error -> errors.put(
+
                         error.getField(),
+
                         error.getDefaultMessage()
                 ));
 
+
         return ResponseEntity
+
                 .status(HttpStatus.BAD_REQUEST)
+
                 .body(errors);
+
     }
-    
-    @ExceptionHandler(InvalidCredentialsException.class)
-    public ResponseEntity<ErrorResponse> handleInvalidCredentials(
-            InvalidCredentialsException ex,
-            HttpServletRequest request) {
+
+
+    // ==========================================
+    // 11. INVALID REQUEST PARAMETER TYPE - 400
+    // ==========================================
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ErrorResponse> handleTypeMismatch(
+
+            MethodArgumentTypeMismatchException ex,
+
+            HttpServletRequest request
+    ) {
+
+        String message =
+                "Invalid value for parameter: "
+                + ex.getName();
+
+
+        return buildErrorResponse(
+
+                HttpStatus.BAD_REQUEST,
+
+                message,
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 12. MISSING REQUEST PARAMETER - 400
+    // ==========================================
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ErrorResponse> handleMissingParameter(
+
+            MissingServletRequestParameterException ex,
+
+            HttpServletRequest request
+    ) {
+
+        String message =
+                "Required parameter is missing: "
+                + ex.getParameterName();
+
+
+        return buildErrorResponse(
+
+                HttpStatus.BAD_REQUEST,
+
+                message,
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 13. INVALID JSON REQUEST - 400
+    // ==========================================
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidRequestBody(
+
+            HttpMessageNotReadableException ex,
+
+            HttpServletRequest request
+    ) {
+
+        return buildErrorResponse(
+
+                HttpStatus.BAD_REQUEST,
+
+                "Invalid or missing JSON request body",
+
+                request
+        );
+
+    }
+
+
+    // ==========================================
+    // 14. CENTRALIZED ERROR RESPONSE BUILDER
+    // ==========================================
+
+    private ResponseEntity<ErrorResponse> buildErrorResponse(
+
+            HttpStatusCode status,
+
+            String message,
+
+            HttpServletRequest request
+    ) {
+
+        String reasonPhrase =
+                resolveReasonPhrase(status);
+
+
+        String errorMessage =
+                message == null || message.isBlank()
+
+                        ? reasonPhrase
+
+                        : message;
+
 
         ErrorResponse error = new ErrorResponse(
+
                 LocalDateTime.now(),
-                HttpStatus.UNAUTHORIZED.value(),
-                "Unauthorized",
-                ex.getMessage(),
+
+                status.value(),
+
+                reasonPhrase,
+
+                errorMessage,
+
                 request.getRequestURI()
         );
 
+
         return ResponseEntity
-                .status(HttpStatus.UNAUTHORIZED)
+
+                .status(status)
+
                 .body(error);
+
     }
-    
-    @ExceptionHandler(AddressNotFoundException.class)
-    public ResponseEntity<ErrorResponse> handleAddressNotFound(
-            AddressNotFoundException ex,
-            HttpServletRequest request) {
 
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                "Not Found",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
 
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(error);
+    // ==========================================
+    // 15. RESOLVE HTTP STATUS REASON
+    // ==========================================
+
+    private String resolveReasonPhrase(
+            HttpStatusCode status
+    ) {
+
+        HttpStatus httpStatus =
+                HttpStatus.resolve(status.value());
+
+
+        return httpStatus != null
+
+                ? httpStatus.getReasonPhrase()
+
+                : "HTTP " + status.value();
+
     }
-    
-    @ExceptionHandler(CategoryNotFoundException.class)
-    public ResponseEntity<ErrorResponse> handleCategoryNotFound(
-            CategoryNotFoundException ex,
-            HttpServletRequest request) {
 
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                "Not Found",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(error);
-    }
-    
-    @ExceptionHandler(DuplicateCategoryException.class)
-    public ResponseEntity<ErrorResponse> handleDuplicateCategory(
-            DuplicateCategoryException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(ProductNotFoundException.class)
-    public ResponseEntity<ErrorResponse> handleProductNotFound(
-            ProductNotFoundException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                "Not Found",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(error);
-    }
-    
-    @ExceptionHandler(DuplicateSkuException.class)
-    public ResponseEntity<ErrorResponse> handleDuplicateSku(
-            DuplicateSkuException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(InactiveCategoryException.class)
-    public ResponseEntity<ErrorResponse> handleInactiveCategory(
-            InactiveCategoryException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(InventoryNotFoundException.class)
-    public ResponseEntity<ErrorResponse> handleInventoryNotFound(
-            InventoryNotFoundException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                "Not Found",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(error);
-    }
-    
-    @ExceptionHandler(DuplicateInventoryException.class)
-    public ResponseEntity<ErrorResponse> handleDuplicateInventory(
-            DuplicateInventoryException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(InsufficientStockException.class)
-    public ResponseEntity<ErrorResponse> handleInsufficientStock(
-            InsufficientStockException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(InvalidStockOperationException.class)
-    public ResponseEntity<ErrorResponse> handleInvalidStockOperation(
-            InvalidStockOperationException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                "Conflict",
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    
-    @ExceptionHandler(CartNotFoundException.class)
-    public ResponseEntity<ErrorResponse> handleCartNotFound(
-            CartNotFoundException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse errorResponse = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                HttpStatus.NOT_FOUND.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(errorResponse);
-    }
-    
-    @ExceptionHandler(CartItemNotFoundException.class)
-    public ResponseEntity<ErrorResponse> handleCartItemNotFound(
-            CartItemNotFoundException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse errorResponse = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                HttpStatus.NOT_FOUND.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(errorResponse);
-    }
-    
-    @ExceptionHandler(ProductUnavailableException.class)
-    public ResponseEntity<ErrorResponse> handleProductUnavailable(
-            ProductUnavailableException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse errorResponse = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                HttpStatus.CONFLICT.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(errorResponse);
-    }
-    
-    @ExceptionHandler({
-        OrderNotFoundException.class,
-        StockReservationNotFoundException.class
-    })
-    public ResponseEntity<ErrorResponse> handleOrderNotFound(
-            RuntimeException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                HttpStatus.NOT_FOUND.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(error);
-    }
-    
-    @ExceptionHandler({
-        EmptyCartException.class,
-        InvalidOrderStatusException.class,
-        OrderCancellationException.class,
-        InvalidReservationStatusException.class,
-        IdempotencyConflictException.class
-    })
-    public ResponseEntity<ErrorResponse> handleOrderConflict(
-            RuntimeException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                HttpStatus.CONFLICT.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(InvalidPaymentMethodException.class)
-    public ResponseEntity<ErrorResponse> handleInvalidPaymentMethod(
-            InvalidPaymentMethodException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.BAD_REQUEST.value(),
-                HttpStatus.BAD_REQUEST.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(error);
-    }
-    
-    @ExceptionHandler({
-        PaymentNotFoundException.class,
-        PaymentTransactionNotFoundException.class,
-        PaymentRefundNotFoundException.class
-    })
-    public ResponseEntity<ErrorResponse> handlePaymentNotFound(
-            RuntimeException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.NOT_FOUND.value(),
-                HttpStatus.NOT_FOUND.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(error);
-    }
-    
-    @ExceptionHandler({
-        InvalidPaymentStatusException.class,
-        InvalidRefundAmountException.class,
-        PaymentProcessingException.class
-    })
-    public ResponseEntity<ErrorResponse> handlePaymentConflict(
-            RuntimeException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.CONFLICT.value(),
-                HttpStatus.CONFLICT.getReasonPhrase(),
-                ex.getMessage(),
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CONFLICT)
-                .body(error);
-    }
-    
-    @ExceptionHandler(PaymentGatewayException.class)
-    public ResponseEntity<ErrorResponse> handlePaymentGatewayException(
-            PaymentGatewayException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.BAD_GATEWAY.value(),
-                HttpStatus.BAD_GATEWAY.getReasonPhrase(),
-                "Payment gateway is temporarily unavailable. "
-                        + "Please check your payment status before retrying.",
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.BAD_GATEWAY)
-                .body(error);
-    }
-    
-    @ExceptionHandler(InvalidWebhookSignatureException.class)
-    public ResponseEntity<ErrorResponse> handleInvalidWebhookSignature(
-            InvalidWebhookSignatureException ex,
-            HttpServletRequest request) {
-
-        ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(),
-                HttpStatus.BAD_REQUEST.value(),
-                HttpStatus.BAD_REQUEST.getReasonPhrase(),
-                "Invalid webhook signature",
-                request.getRequestURI()
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(error);
-    }
-    
- // ==========================================
- // HANDLE DUPLICATE WISHLIST ITEM
- // ==========================================
-
-	 @ExceptionHandler(DuplicateWishlistItemException.class)
-	 public ResponseEntity<ErrorResponse> handleDuplicateWishlistItem(
-	
-	         DuplicateWishlistItemException ex,
-	
-	         HttpServletRequest request) {
-	
-	     ErrorResponse error = new ErrorResponse(
-	
-	             LocalDateTime.now(),
-	
-	             HttpStatus.CONFLICT.value(),
-	
-	             HttpStatus.CONFLICT.getReasonPhrase(),
-	
-	             ex.getMessage(),
-	
-	             request.getRequestURI()
-	     );
-	
-	     return ResponseEntity
-	             .status(HttpStatus.CONFLICT)
-	             .body(error);
-	 }
-	 
-	// ==========================================
-	// HANDLE WISHLIST ITEM NOT FOUND
-	// ==========================================
-
-	@ExceptionHandler(WishlistItemNotFoundException.class)
-	public ResponseEntity<ErrorResponse> handleWishlistItemNotFound(
-
-	        WishlistItemNotFoundException ex,
-
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.NOT_FOUND.value(),
-
-	            HttpStatus.NOT_FOUND.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.NOT_FOUND)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// HANDLE REVIEW NOT FOUND
-	// ==========================================
-
-	@ExceptionHandler(ReviewNotFoundException.class)
-	public ResponseEntity<ErrorResponse> handleReviewNotFound(
-
-	        ReviewNotFoundException ex,
-
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.NOT_FOUND.value(),
-
-	            HttpStatus.NOT_FOUND.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.NOT_FOUND)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// HANDLE DUPLICATE REVIEW
-	// ==========================================
-
-	@ExceptionHandler(DuplicateReviewException.class)
-	public ResponseEntity<ErrorResponse> handleDuplicateReview(
-
-	        DuplicateReviewException ex,
-
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.CONFLICT.value(),
-
-	            HttpStatus.CONFLICT.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.CONFLICT)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// HANDLE UNVERIFIED PURCHASE
-	// ==========================================
-
-	@ExceptionHandler(UnverifiedPurchaseException.class)
-	public ResponseEntity<ErrorResponse> handleUnverifiedPurchase(
-
-	        UnverifiedPurchaseException ex,
-
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.FORBIDDEN.value(),
-
-	            HttpStatus.FORBIDDEN.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.FORBIDDEN)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// HANDLE INVALID REVIEW STATUS
-	// ==========================================
-
-	@ExceptionHandler(InvalidReviewStatusException.class)
-	public ResponseEntity<ErrorResponse> handleInvalidReviewStatus(
-
-	        InvalidReviewStatusException ex,
-
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.CONFLICT.value(),
-
-	            HttpStatus.CONFLICT.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.CONFLICT)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// COUPON NOT FOUND EXCEPTIONS
-	// ==========================================
-
-	@ExceptionHandler({
-	    CouponNotFoundException.class,
-	    CouponUsageNotFoundException.class
-	})
-	public ResponseEntity<ErrorResponse> handleCouponNotFound(
-
-	        RuntimeException ex,
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.NOT_FOUND.value(),
-
-	            HttpStatus.NOT_FOUND.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.NOT_FOUND)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// INVALID COUPON REQUEST EXCEPTIONS
-	// ==========================================
-
-	@ExceptionHandler({
-	    InvalidCouponException.class,
-	    MinimumOrderAmountException.class
-	})
-	public ResponseEntity<ErrorResponse> handleInvalidCoupon(
-
-	        RuntimeException ex,
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.BAD_REQUEST.value(),
-
-	            HttpStatus.BAD_REQUEST.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.BAD_REQUEST)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// COUPON CONFLICT EXCEPTIONS
-	// ==========================================
-
-	@ExceptionHandler({
-	    DuplicateCouponCodeException.class,
-	    CouponExpiredException.class,
-	    CouponNotAvailableException.class,
-	    CouponUsageLimitExceededException.class,
-	    CustomerCouponLimitExceededException.class,
-	    InvalidCouponUsageStatusException.class
-	})
-	public ResponseEntity<ErrorResponse> handleCouponConflict(
-
-	        RuntimeException ex,
-	        HttpServletRequest request) {
-
-	    ErrorResponse error = new ErrorResponse(
-
-	            LocalDateTime.now(),
-
-	            HttpStatus.CONFLICT.value(),
-
-	            HttpStatus.CONFLICT.getReasonPhrase(),
-
-	            ex.getMessage(),
-
-	            request.getRequestURI()
-	    );
-
-	    return ResponseEntity
-	            .status(HttpStatus.CONFLICT)
-	            .body(error);
-	}
-	
-	// ==========================================
-	// NOTIFICATION NOT FOUND EXCEPTION
-	// ==========================================
-
-	@ExceptionHandler(NotificationNotFoundException.class)
-	public ResponseEntity<ErrorResponse> handleNotificationNotFound(
-	        NotificationNotFoundException ex,
-	        HttpServletRequest request) {
-
-	    ErrorResponse errorResponse = new ErrorResponse(
-	            LocalDateTime.now(),
-	            HttpStatus.NOT_FOUND.value(),
-	            HttpStatus.NOT_FOUND.getReasonPhrase(),
-	            ex.getMessage(),
-	            request.getRequestURI()
-	    );
-
-	    return new ResponseEntity<>(
-	            errorResponse,
-	            HttpStatus.NOT_FOUND
-	    );
-	}
-	
-	// ==========================================
-	// INVALID NOTIFICATION EXCEPTION
-	// ==========================================
-
-	@ExceptionHandler(InvalidNotificationException.class)
-	public ResponseEntity<ErrorResponse> handleInvalidNotification(
-	        InvalidNotificationException ex,
-	        HttpServletRequest request) {
-
-	    ErrorResponse errorResponse = new ErrorResponse(
-	            LocalDateTime.now(),
-	            HttpStatus.BAD_REQUEST.value(),
-	            HttpStatus.BAD_REQUEST.getReasonPhrase(),
-	            ex.getMessage(),
-	            request.getRequestURI()
-	    );
-
-	    return new ResponseEntity<>(
-	            errorResponse,
-	            HttpStatus.BAD_REQUEST
-	    );
-	}
-	
-	// ==========================================
-	// INVALID NOTIFICATION STATUS EXCEPTION
-	// ==========================================
-
-	@ExceptionHandler(InvalidNotificationStatusException.class)
-	public ResponseEntity<ErrorResponse> handleInvalidNotificationStatus(
-	        InvalidNotificationStatusException ex,
-	        HttpServletRequest request) {
-
-	    ErrorResponse errorResponse = new ErrorResponse(
-	            LocalDateTime.now(),
-	            HttpStatus.CONFLICT.value(),
-	            HttpStatus.CONFLICT.getReasonPhrase(),
-	            ex.getMessage(),
-	            request.getRequestURI()
-	    );
-
-	    return new ResponseEntity<>(
-	            errorResponse,
-	            HttpStatus.CONFLICT
-	    );
-	}
-	
-	
 }

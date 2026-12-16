@@ -15,12 +15,19 @@ import lombok.Setter;
 @Setter
 public class OrderResponse {
 
-    // Order information
+    // ==========================================
+    // 1. ORDER INFORMATION
+    // ==========================================
+
     private Long id;
 
     private String orderNumber;
 
-    // Customer information
+
+    // ==========================================
+    // 2. CUSTOMER INFORMATION
+    // ==========================================
+
     private Long customerId;
 
     private String customerFirstName;
@@ -29,46 +36,102 @@ public class OrderResponse {
 
     private String customerEmail;
 
-    // Purchased products
+
+    // ==========================================
+    // 3. PURCHASED PRODUCTS
+    // ==========================================
+
     private List<OrderItemResponse> items;
 
     private int totalItems;
 
     private long totalQuantity;
 
-    // Shipping address
+
+    // ==========================================
+    // 4. SHIPPING ADDRESS
+    // ==========================================
+
     private OrderAddressResponse shippingAddress;
 
-    // Pricing information
+
+    // ==========================================
+    // 5. PRODUCT PRICING INFORMATION
+    // ==========================================
+
+    // Merchandise total before product discounts
+    private BigDecimal originalSubtotal;
+
+    // Total savings from product discounts
+    private BigDecimal productDiscountAmount;
+
+    // Merchandise total after product discounts
     private BigDecimal subtotal;
+
+    // Whether product discounts were applied
+    private boolean productDiscountApplied;
+
+
+    // ==========================================
+    // 6. COUPON DISCOUNT INFORMATION
+    // ==========================================
 
     private String couponCode;
 
+    // Coupon discount only
     private BigDecimal discountAmount;
+
+    private boolean couponDiscountApplied;
+
+
+    // ==========================================
+    // 7. SHIPPING AND TAX INFORMATION
+    // ==========================================
 
     private BigDecimal shippingCharge;
 
     private BigDecimal taxAmount;
 
+
+    // ==========================================
+    // 8. FINAL PRICING INFORMATION
+    // ==========================================
+
+    // Combined product and coupon savings
+    private BigDecimal totalSavings;
+
+    // Final amount payable by customer
     private BigDecimal totalAmount;
 
     private String currency;
 
-    // Order and payment information
+
+    // ==========================================
+    // 9. ORDER AND PAYMENT INFORMATION
+    // ==========================================
+
     private OrderStatus orderStatus;
 
     private PaymentStatus paymentStatus;
 
     private PaymentMethod paymentMethod;
 
-    // Cancellation information
+
+    // ==========================================
+    // 10. CANCELLATION INFORMATION
+    // ==========================================
+
     private boolean cancellationAllowed;
 
     private String cancellationReason;
 
     private LocalDateTime cancelledAt;
 
-    // Order lifecycle timestamps
+
+    // ==========================================
+    // 11. ORDER LIFECYCLE TIMESTAMPS
+    // ==========================================
+
     private LocalDateTime placedAt;
 
     private LocalDateTime confirmedAt;
@@ -81,8 +144,13 @@ public class OrderResponse {
 
     private LocalDateTime deliveredAt;
 
-    // Audit timestamps
+
+    // ==========================================
+    // 12. AUDIT TIMESTAMPS
+    // ==========================================
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
 }

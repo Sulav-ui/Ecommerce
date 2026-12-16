@@ -76,6 +76,8 @@ public class OrderService {
     // ==========================================
     
     private final ApplicationEventPublisher eventPublisher;
+    
+    private final ProductPricingService productPricingService;
 
     public OrderService(
             OrderRepository orderRepository,
@@ -90,7 +92,7 @@ public class OrderService {
             InventoryService inventoryService,
             CategoryRepository categoryRepository,
             PaymentRepository paymentRepository,
-            CouponUsageService couponUsageService, ApplicationEventPublisher eventPublisher) {
+            CouponUsageService couponUsageService, ApplicationEventPublisher eventPublisher, ProductPricingService productPricingService) {
 
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -106,6 +108,7 @@ public class OrderService {
         this.paymentRepository = paymentRepository;
         this.couponUsageService = couponUsageService;
         this.eventPublisher = eventPublisher;
+        this.productPricingService = productPricingService;
         
     }
 
@@ -295,22 +298,41 @@ public class OrderService {
     // 10. APPLY ORDER PRICING
     // ==========================================
 
+    
     private void applyOrderPricing(
             Order order,
             List<OrderItem> orderItems,
             Address shippingAddress,
             CouponPreparation couponPreparation) {
 
+        // Merchandise total before product discounts
+
+        BigDecimal originalSubtotal =
+                calculateOriginalSubtotal(orderItems);
+
+        // Merchandise total after product discounts
+
         BigDecimal subtotal =
                 calculateSubtotal(orderItems);
 
+        // Total product discount savings
+
+        BigDecimal productDiscountAmount =
+                calculateProductDiscountAmount(orderItems);
+
+        // Additional coupon discount
+
         BigDecimal discountAmount =
                 calculateDiscount(couponPreparation);
+
+        // Shipping charge
 
         BigDecimal shippingCharge =
                 calculateShippingCharge(
                         subtotal,
                         shippingAddress);
+
+        // Tax amount
 
         BigDecimal taxAmount =
                 calculateTax(
@@ -318,6 +340,14 @@ public class OrderService {
                         discountAmount,
                         shippingCharge,
                         shippingAddress);
+
+        // Combined product and coupon savings
+
+        BigDecimal totalSavings =
+                normalizeMoney(
+                        productDiscountAmount.add(discountAmount));
+
+        // Final payable amount
 
         BigDecimal totalAmount =
                 calculateTotalAmount(
@@ -332,6 +362,10 @@ public class OrderService {
                     "Order total must be at least $0.50");
         }
 
+        order.setOriginalSubtotal(originalSubtotal);
+
+        order.setProductDiscountAmount(productDiscountAmount);
+
         order.setSubtotal(subtotal);
 
         order.setCouponCode(
@@ -344,6 +378,8 @@ public class OrderService {
         order.setShippingCharge(shippingCharge);
 
         order.setTaxAmount(taxAmount);
+
+        order.setTotalSavings(totalSavings);
 
         order.setTotalAmount(totalAmount);
 
@@ -741,11 +777,11 @@ public class OrderService {
     // ==========================================
     // 26. CREATE ORDER ITEM SNAPSHOT
     // ==========================================
-
     private OrderItem createOrderItemSnapshot(
             Order order,
             Product product,
-            int quantity) {
+            int quantity,
+            LocalDateTime pricingTime) {
 
         if (quantity <= 0) {
 
@@ -753,13 +789,36 @@ public class OrderService {
                     "Product quantity must be positive");
         }
 
+        BigDecimal originalUnitPrice =
+                productPricingService.getOriginalPrice(product);
+
         BigDecimal unitPrice =
-                normalizeMoney(product.getPrice());
+                productPricingService.getEffectivePrice(
+                        product,
+                        pricingTime);
+
+        BigDecimal discountPercentage =
+                productPricingService.getEffectiveDiscountPercentage(
+                        product,
+                        pricingTime);
+
+        BigDecimal discountAmount =
+                normalizeMoney(
+                        originalUnitPrice.subtract(unitPrice));
+
+        BigDecimal originalSubtotal =
+                calculateItemSubtotal(
+                        originalUnitPrice,
+                        quantity);
 
         BigDecimal subtotal =
                 calculateItemSubtotal(
                         unitPrice,
                         quantity);
+
+        BigDecimal totalSavings =
+                normalizeMoney(
+                        originalSubtotal.subtract(subtotal));
 
         OrderItem orderItem = new OrderItem();
 
@@ -773,11 +832,23 @@ public class OrderService {
 
         orderItem.setImageUrl(product.getImageUrl());
 
+        // Historical product pricing
+
+        orderItem.setOriginalUnitPrice(originalUnitPrice);
+
         orderItem.setUnitPrice(unitPrice);
+
+        orderItem.setDiscountPercentage(discountPercentage);
+
+        orderItem.setDiscountAmount(discountAmount);
 
         orderItem.setQuantity(quantity);
 
+        orderItem.setOriginalSubtotal(originalSubtotal);
+
         orderItem.setSubtotal(subtotal);
+
+        orderItem.setTotalSavings(totalSavings);
 
         return orderItem;
     }
@@ -796,6 +867,9 @@ public class OrderService {
             throw new EmptyCartException(
                     "Shopping cart is empty");
         }
+
+        LocalDateTime pricingTime =
+                LocalDateTime.now();
 
         List<CartItem> sortedCartItems =
                 new ArrayList<>(cartItems);
@@ -819,14 +893,14 @@ public class OrderService {
                     createOrderItemSnapshot(
                             order,
                             product,
-                            cartItem.getQuantity());
+                            cartItem.getQuantity(),
+                            pricingTime);
 
             orderItems.add(orderItem);
         }
 
         return orderItems;
     }
-
 
     // ==========================================
     // 28. SAVE ORDER ITEMS
@@ -1128,6 +1202,38 @@ public class OrderService {
         OrderItemResponse response =
                 new OrderItemResponse();
 
+        BigDecimal unitPrice =
+                normalizeMoney(orderItem.getUnitPrice());
+
+        BigDecimal subtotal =
+                normalizeMoney(orderItem.getSubtotal());
+
+        BigDecimal originalUnitPrice =
+                orderItem.getOriginalUnitPrice() == null
+                        ? unitPrice
+                        : normalizeMoney(
+                                orderItem.getOriginalUnitPrice());
+
+        BigDecimal originalSubtotal =
+                orderItem.getOriginalSubtotal() == null
+                        ? subtotal
+                        : normalizeMoney(
+                                orderItem.getOriginalSubtotal());
+
+        BigDecimal discountPercentage =
+                orderItem.getDiscountPercentage() == null
+                        ? normalizeMoney(BigDecimal.ZERO)
+                        : normalizeMoney(
+                                orderItem.getDiscountPercentage());
+
+        BigDecimal discountAmount =
+                normalizeMoney(
+                        originalUnitPrice.subtract(unitPrice));
+
+        BigDecimal totalSavings =
+                normalizeMoney(
+                        originalSubtotal.subtract(subtotal));
+
         response.setId(orderItem.getId());
 
         response.setProductId(
@@ -1136,27 +1242,30 @@ public class OrderService {
         response.setProductName(
                 orderItem.getProductName());
 
-        response.setSku(
-                orderItem.getSku());
+        response.setSku(orderItem.getSku());
 
-        response.setImageUrl(
-                orderItem.getImageUrl());
+        response.setImageUrl(orderItem.getImageUrl());
 
-        response.setUnitPrice(
-                orderItem.getUnitPrice());
+        response.setOriginalUnitPrice(originalUnitPrice);
 
-        response.setQuantity(
-                orderItem.getQuantity());
+        response.setUnitPrice(unitPrice);
 
-        response.setSubtotal(
-                orderItem.getSubtotal());
+        response.setDiscountPercentage(discountPercentage);
 
-        response.setCreatedAt(
-                orderItem.getCreatedAt());
+        response.setDiscountAmount(discountAmount);
+
+        response.setQuantity(orderItem.getQuantity());
+
+        response.setOriginalSubtotal(originalSubtotal);
+
+        response.setSubtotal(subtotal);
+
+        response.setTotalSavings(totalSavings);
+
+        response.setCreatedAt(orderItem.getCreatedAt());
 
         return response;
     }
-
 
     // ==========================================
     // 35. MAP SHIPPING ADDRESS RESPONSE
@@ -1292,26 +1401,57 @@ public class OrderService {
 
         // Pricing information.
 
-        response.setSubtotal(
-                order.getSubtotal());
+     // Pricing information.
 
-        response.setCouponCode(
-                order.getCouponCode());
+        BigDecimal subtotal =
+                normalizeMoney(order.getSubtotal());
 
-        response.setDiscountAmount(
-                order.getDiscountAmount());
+        BigDecimal originalSubtotal =
+                order.getOriginalSubtotal() == null
+                        ? subtotal
+                        : normalizeMoney(
+                                order.getOriginalSubtotal());
 
-        response.setShippingCharge(
-                order.getShippingCharge());
+        BigDecimal productDiscountAmount =
+                normalizeMoney(
+                        originalSubtotal.subtract(subtotal));
 
-        response.setTaxAmount(
-                order.getTaxAmount());
+        BigDecimal couponDiscountAmount =
+                order.getDiscountAmount() == null
+                        ? normalizeMoney(BigDecimal.ZERO)
+                        : normalizeMoney(
+                                order.getDiscountAmount());
 
-        response.setTotalAmount(
-                order.getTotalAmount());
+        BigDecimal totalSavings =
+                normalizeMoney(
+                        productDiscountAmount.add(
+                                couponDiscountAmount));
 
-        response.setCurrency(
-                order.getCurrency());
+        response.setOriginalSubtotal(originalSubtotal);
+
+        response.setProductDiscountAmount(productDiscountAmount);
+
+        response.setSubtotal(subtotal);
+
+        response.setProductDiscountApplied(
+                productDiscountAmount.signum() > 0);
+
+        response.setCouponCode(order.getCouponCode());
+
+        response.setDiscountAmount(couponDiscountAmount);
+
+        response.setCouponDiscountApplied(
+                couponDiscountAmount.signum() > 0);
+
+        response.setShippingCharge(order.getShippingCharge());
+
+        response.setTaxAmount(order.getTaxAmount());
+
+        response.setTotalSavings(totalSavings);
+
+        response.setTotalAmount(order.getTotalAmount());
+
+        response.setCurrency(order.getCurrency());
 
         // Order and payment information.
 
@@ -2432,5 +2572,36 @@ public class OrderService {
              )
      );
  }
+ 
+ private BigDecimal calculateOriginalSubtotal(
+	        List<OrderItem> orderItems) {
+
+	    if (orderItems == null || orderItems.isEmpty()) {
+
+	        throw new EmptyCartException(
+	                "Order must contain at least one product");
+	    }
+
+	    BigDecimal originalSubtotal = orderItems.stream()
+	            .map(OrderItem::getOriginalSubtotal)
+	            .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+	    return normalizeMoney(originalSubtotal);
+	}
+
+
+	private BigDecimal calculateProductDiscountAmount(
+	        List<OrderItem> orderItems) {
+
+	    BigDecimal originalSubtotal =
+	            calculateOriginalSubtotal(orderItems);
+
+	    BigDecimal discountedSubtotal =
+	            calculateSubtotal(orderItems);
+
+	    return normalizeMoney(
+	            originalSubtotal.subtract(discountedSubtotal)
+	    );
+	}
 
 }

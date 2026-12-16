@@ -20,19 +20,35 @@ public class CartItemResponse {
 
     private String imageUrl;
 
+    // Pricing information
+    private BigDecimal originalUnitPrice;
+
     private BigDecimal unitPrice;
+
+    private BigDecimal discountPercentage;
+
+    private BigDecimal discountAmount;
+
+    private boolean discountEffective;
 
     private int quantity;
 
+    private BigDecimal originalSubtotal;
+
     private BigDecimal subtotal;
 
+    private BigDecimal totalSavings;
+
+    // Inventory information
     private int availableQuantity;
 
     private boolean productAvailable;
 
     private boolean sufficientStock;
 
+    // Audit information
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
 }

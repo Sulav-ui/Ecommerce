@@ -15,12 +15,15 @@ import org.springframework.stereotype.Repository;
 
 import com.ecommerce.entity.Review;
 import com.ecommerce.enums.ReviewStatus;
+import com.ecommerce.projection.catalog.ProductRatingProjection;
 
 import jakarta.persistence.LockModeType;
+
 
 @Repository
 public interface ReviewRepository
         extends JpaRepository<Review, Long> {
+
 
     // ==========================================
     // 1. DUPLICATE REVIEW PREVENTION
@@ -30,6 +33,7 @@ public interface ReviewRepository
             Long customerId,
             Long productId
     );
+
 
     boolean existsByCustomerIdAndProductIdAndDeletedFalse(
             Long customerId,
@@ -46,6 +50,7 @@ public interface ReviewRepository
             Long productId
     );
 
+
     Optional<Review> findByIdAndDeletedFalse(
             Long reviewId
     );
@@ -59,6 +64,7 @@ public interface ReviewRepository
             Long reviewId,
             Long customerId
     );
+
 
     Optional<Review> findByCustomerIdAndProductIdAndDeletedFalse(
             Long customerId,
@@ -74,6 +80,7 @@ public interface ReviewRepository
             Long customerId,
             Pageable pageable
     );
+
 
     Page<Review> findByCustomerIdAndReviewStatusAndDeletedFalse(
             Long customerId,
@@ -92,12 +99,14 @@ public interface ReviewRepository
             Pageable pageable
     );
 
+
     Page<Review> findByProductIdAndRatingAndReviewStatusAndDeletedFalse(
             Long productId,
             int rating,
             ReviewStatus reviewStatus,
             Pageable pageable
     );
+
 
     Optional<Review> findByIdAndProductIdAndReviewStatusAndDeletedFalse(
             Long reviewId,
@@ -114,10 +123,12 @@ public interface ReviewRepository
             Pageable pageable
     );
 
+
     Page<Review> findByReviewStatusAndDeletedFalse(
             ReviewStatus reviewStatus,
             Pageable pageable
     );
+
 
     Page<Review> findByProductIdAndDeletedFalse(
             Long productId,
@@ -133,14 +144,17 @@ public interface ReviewRepository
             Long customerId
     );
 
+
     long countByProductIdAndReviewStatusAndDeletedFalse(
             Long productId,
             ReviewStatus reviewStatus
     );
 
+
     long countByReviewStatusAndDeletedFalse(
             ReviewStatus reviewStatus
     );
+
 
     long countByProductIdAndRatingAndReviewStatusAndDeletedFalse(
             Long productId,
@@ -154,14 +168,16 @@ public interface ReviewRepository
     // ==========================================
 
     @Query("""
-        SELECT AVG(r.rating)
-        FROM Review r
-        WHERE r.product.id = :productId
-        AND r.reviewStatus = :reviewStatus
-        AND r.deleted = false
-        """)
+            SELECT AVG(r.rating)
+            FROM Review r
+            WHERE r.product.id = :productId
+            AND r.reviewStatus = :reviewStatus
+            AND r.deleted = false
+            """)
     Double calculateAverageRating(
+
             @Param("productId") Long productId,
+
             @Param("reviewStatus") ReviewStatus reviewStatus
     );
 
@@ -171,16 +187,18 @@ public interface ReviewRepository
     // ==========================================
 
     @Query("""
-        SELECT r.rating, COUNT(r.id)
-        FROM Review r
-        WHERE r.product.id = :productId
-        AND r.reviewStatus = :reviewStatus
-        AND r.deleted = false
-        GROUP BY r.rating
-        ORDER BY r.rating DESC
-        """)
+            SELECT r.rating, COUNT(r.id)
+            FROM Review r
+            WHERE r.product.id = :productId
+            AND r.reviewStatus = :reviewStatus
+            AND r.deleted = false
+            GROUP BY r.rating
+            ORDER BY r.rating DESC
+            """)
     List<Object[]> findRatingDistribution(
+
             @Param("productId") Long productId,
+
             @Param("reviewStatus") ReviewStatus reviewStatus
     );
 
@@ -191,11 +209,11 @@ public interface ReviewRepository
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-        SELECT r
-        FROM Review r
-        WHERE r.id = :reviewId
-        AND r.deleted = false
-        """)
+            SELECT r
+            FROM Review r
+            WHERE r.id = :reviewId
+            AND r.deleted = false
+            """)
     Optional<Review> findByIdForUpdate(
             @Param("reviewId") Long reviewId
     );
@@ -207,14 +225,16 @@ public interface ReviewRepository
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-        SELECT r
-        FROM Review r
-        WHERE r.id = :reviewId
-        AND r.customer.id = :customerId
-        AND r.deleted = false
-        """)
+            SELECT r
+            FROM Review r
+            WHERE r.id = :reviewId
+            AND r.customer.id = :customerId
+            AND r.deleted = false
+            """)
     Optional<Review> findByIdAndCustomerIdForUpdate(
+
             @Param("reviewId") Long reviewId,
+
             @Param("customerId") Long customerId
     );
 
@@ -225,14 +245,62 @@ public interface ReviewRepository
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-        SELECT r
-        FROM Review r
-        WHERE r.customer.id = :customerId
-        AND r.product.id = :productId
-        """)
+            SELECT r
+            FROM Review r
+            WHERE r.customer.id = :customerId
+            AND r.product.id = :productId
+            """)
     Optional<Review> findByCustomerIdAndProductIdForUpdate(
+
             @Param("customerId") Long customerId,
+
             @Param("productId") Long productId
+    );
+
+
+    // ==========================================
+    // 13. GET RATING SUMMARY FOR ONE PRODUCT
+    // ==========================================
+
+    @Query("""
+            SELECT
+                r.product.id AS productId,
+                AVG(r.rating) AS averageRating,
+                COUNT(r.id) AS totalReviews
+            FROM Review r
+            WHERE r.product.id = :productId
+            AND r.reviewStatus = :reviewStatus
+            AND r.deleted = false
+            GROUP BY r.product.id
+            """)
+    Optional<ProductRatingProjection> findProductRatingSummary(
+
+            @Param("productId") Long productId,
+
+            @Param("reviewStatus") ReviewStatus reviewStatus
+    );
+
+
+    // ==========================================
+    // 14. GET BATCH PRODUCT RATING SUMMARIES
+    // ==========================================
+
+    @Query("""
+            SELECT
+                r.product.id AS productId,
+                AVG(r.rating) AS averageRating,
+                COUNT(r.id) AS totalReviews
+            FROM Review r
+            WHERE r.product.id IN :productIds
+            AND r.reviewStatus = :reviewStatus
+            AND r.deleted = false
+            GROUP BY r.product.id
+            """)
+    List<ProductRatingProjection> findProductRatingSummaries(
+
+            @Param("productIds") List<Long> productIds,
+
+            @Param("reviewStatus") ReviewStatus reviewStatus
     );
 
 }
