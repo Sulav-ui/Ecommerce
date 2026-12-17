@@ -8,7 +8,6 @@ import java.util.Locale;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,6 +23,10 @@ import com.ecommerce.util.CouponPagination;
 @Service
 public class CouponService {
 
+    // ==========================================
+    // CONSTANTS
+    // ==========================================
+
     private static final BigDecimal ZERO =
             new BigDecimal("0.00");
 
@@ -33,13 +36,16 @@ public class CouponService {
     private static final BigDecimal MINIMUM_PAYMENT_AMOUNT =
             new BigDecimal("0.50");
 
-    private static final String CURRENCY = "USD";
-
     private static final List<CouponUsageStatus>
             COUNTED_STATUSES = List.of(
                     CouponUsageStatus.RESERVED,
                     CouponUsageStatus.REDEEMED
             );
+
+
+    // ==========================================
+    // DEPENDENCIES
+    // ==========================================
 
     private final CouponRepository couponRepository;
 
@@ -48,6 +54,9 @@ public class CouponService {
     private final CustomerRepository customerRepository;
 
     private final CartService cartService;
+
+    private final ApplicationSettingService
+            applicationSettingService;
 
 
     // ==========================================
@@ -58,7 +67,8 @@ public class CouponService {
             CouponRepository couponRepository,
             CouponUsageRepository couponUsageRepository,
             CustomerRepository customerRepository,
-            CartService cartService) {
+            CartService cartService,
+            ApplicationSettingService applicationSettingService) {
 
         this.couponRepository = couponRepository;
 
@@ -67,6 +77,9 @@ public class CouponService {
         this.customerRepository = customerRepository;
 
         this.cartService = cartService;
+
+        this.applicationSettingService =
+                applicationSettingService;
     }
 
 
@@ -79,8 +92,7 @@ public class CouponService {
         if (code == null || code.isBlank()) {
 
             throw new InvalidCouponException(
-                    "Coupon code is required"
-            );
+                    "Coupon code is required");
         }
 
         String normalizedCode = code.trim()
@@ -90,8 +102,7 @@ public class CouponService {
                 "^[A-Z0-9_-]{3,50}$")) {
 
             throw new InvalidCouponException(
-                    "Invalid coupon code format"
-            );
+                    "Invalid coupon code format");
         }
 
         return normalizedCode;
@@ -112,8 +123,7 @@ public class CouponService {
 
         return amount.setScale(
                 2,
-                RoundingMode.HALF_UP
-        );
+                RoundingMode.HALF_UP);
     }
 
 
@@ -145,9 +155,7 @@ public class CouponService {
                 .findByIdAndDeletedFalse(couponId)
                 .orElseThrow(() ->
                         new CouponNotFoundException(
-                                "Coupon not found"
-                        )
-                );
+                                "Coupon not found"));
     }
 
 
@@ -159,14 +167,10 @@ public class CouponService {
             Long couponId) {
 
         return couponRepository
-                .findByIdAndDeletedFalseForUpdate(
-                        couponId
-                )
+                .findByIdAndDeletedFalseForUpdate(couponId)
                 .orElseThrow(() ->
                         new CouponNotFoundException(
-                                "Coupon not found"
-                        )
-                );
+                                "Coupon not found"));
     }
 
 
@@ -179,8 +183,7 @@ public class CouponService {
         if (email == null || email.isBlank()) {
 
             throw new InvalidCredentialsException(
-                    "Invalid customer credentials"
-            );
+                    "Invalid customer credentials");
         }
 
         String normalizedEmail = email.trim()
@@ -190,15 +193,12 @@ public class CouponService {
                 .findByEmail(normalizedEmail)
                 .orElseThrow(() ->
                         new InvalidCredentialsException(
-                                "Customer not found"
-                        )
-                );
+                                "Customer not found"));
 
         if (!customer.isActive()) {
 
             throw new InvalidCredentialsException(
-                    "Customer account is inactive"
-            );
+                    "Customer account is inactive");
         }
 
         return customer;
@@ -217,29 +217,28 @@ public class CouponService {
         if (amount == null) {
 
             throw new InvalidCouponException(
-                    fieldName + " is required"
-            );
+                    fieldName + " is required");
         }
 
         if (amount.signum() < 0
+
                 || (!allowZero
                     && amount.signum() == 0)) {
 
             throw new InvalidCouponException(
-                    fieldName + " contains an invalid value"
-            );
+                    fieldName + " contains an invalid value");
         }
 
         BigDecimal normalized =
                 amount.stripTrailingZeros();
 
         if (normalized.scale() > 2
+
                 || normalized.precision()
-                   - normalized.scale() > 17) {
+                    - normalized.scale() > 17) {
 
             throw new InvalidCouponException(
-                    fieldName + " exceeds allowed precision"
-            );
+                    fieldName + " exceeds allowed precision");
         }
     }
 
@@ -269,30 +268,26 @@ public class CouponService {
         if (discountType == null) {
 
             throw new InvalidCouponException(
-                    "Discount type is required"
-            );
+                    "Discount type is required");
         }
 
         validateMoney(
                 discountValue,
                 "Discount value",
-                false
-        );
+                false);
 
         validateMoney(
                 minimumOrderAmount,
                 "Minimum order amount",
-                true
-        );
+                true);
 
         if (discountType == DiscountType.PERCENTAGE
+
                 && discountValue.compareTo(
-                        ONE_HUNDRED
-                ) > 0) {
+                        ONE_HUNDRED) > 0) {
 
             throw new InvalidCouponException(
-                    "Percentage discount cannot exceed 100"
-            );
+                    "Percentage discount cannot exceed 100");
         }
 
         if (maximumDiscountAmount != null) {
@@ -300,56 +295,52 @@ public class CouponService {
             validateMoney(
                     maximumDiscountAmount,
                     "Maximum discount amount",
-                    false
-            );
+                    false);
         }
 
         if (discountType == DiscountType.FIXED_AMOUNT
+
                 && maximumDiscountAmount != null) {
 
             throw new InvalidCouponException(
                     "Maximum discount amount is only "
-                    + "supported for percentage coupons"
-            );
+                    + "supported for percentage coupons");
         }
 
         if (usageLimit != null && usageLimit <= 0) {
 
             throw new InvalidCouponException(
-                    "Usage limit must be positive"
-            );
+                    "Usage limit must be positive");
         }
 
         if (perCustomerLimit != null
                 && perCustomerLimit <= 0) {
 
             throw new InvalidCouponException(
-                    "Per-customer limit must be positive"
-            );
+                    "Per-customer limit must be positive");
         }
 
         if (usageLimit != null
+
                 && perCustomerLimit != null
+
                 && perCustomerLimit > usageLimit) {
 
             throw new InvalidCouponException(
                     "Per-customer limit cannot exceed "
-                    + "the overall usage limit"
-            );
+                    + "the overall usage limit");
         }
 
         if (startDate == null || endDate == null) {
 
             throw new InvalidCouponException(
-                    "Coupon validity dates are required"
-            );
+                    "Coupon validity dates are required");
         }
 
         if (!endDate.isAfter(startDate)) {
 
             throw new InvalidCouponException(
-                    "End date must be after start date"
-            );
+                    "End date must be after start date");
         }
     }
 
@@ -366,29 +357,25 @@ public class CouponService {
         if (coupon.isDeleted()) {
 
             throw new CouponNotFoundException(
-                    "Coupon not found"
-            );
+                    "Coupon not found");
         }
 
         if (!coupon.isActive()) {
 
             throw new CouponNotAvailableException(
-                    "Coupon is inactive"
-            );
+                    "Coupon is inactive");
         }
 
         if (now.isBefore(coupon.getStartDate())) {
 
             throw new CouponNotAvailableException(
-                    "Coupon is not yet available"
-            );
+                    "Coupon is not yet available");
         }
 
         if (!now.isBefore(coupon.getEndDate())) {
 
             throw new CouponExpiredException(
-                    "Coupon has expired"
-            );
+                    "Coupon has expired");
         }
     }
 
@@ -405,15 +392,13 @@ public class CouponService {
                 coupon.getMinimumOrderAmount()) < 0) {
 
             throw new MinimumOrderAmountException(
-                    "Minimum order amount not satisfied"
-            );
+                    "Minimum order amount not satisfied");
         }
     }
 
 
     // ==========================================
-    // 12. VALIDATE USAGE LIMITS
-    // PREVIEW ONLY
+    // 12. VALIDATE PREVIEW USAGE LIMITS
     // ==========================================
 
     private void validatePreviewUsageLimits(
@@ -426,14 +411,12 @@ public class CouponService {
                     couponUsageRepository
                     .countByCouponIdAndUsageStatusIn(
                             coupon.getId(),
-                            COUNTED_STATUSES
-                    );
+                            COUNTED_STATUSES);
 
             if (countedUsages >= coupon.getUsageLimit()) {
 
                 throw new CouponUsageLimitExceededException(
-                        "Coupon usage limit has been reached"
-                );
+                        "Coupon usage limit has been reached");
             }
         }
 
@@ -444,16 +427,14 @@ public class CouponService {
                     .countByCouponIdAndCustomerIdAndUsageStatusIn(
                             coupon.getId(),
                             customerId,
-                            COUNTED_STATUSES
-                    );
+                            COUNTED_STATUSES);
 
             if (customerUsages
                     >= coupon.getPerCustomerLimit()) {
 
                 throw new CustomerCouponLimitExceededException(
                         "You have reached the usage limit "
-                        + "for this coupon"
-                );
+                        + "for this coupon");
             }
         }
     }
@@ -470,15 +451,13 @@ public class CouponService {
         if (coupon == null) {
 
             throw new InvalidCouponException(
-                    "Coupon is required"
-            );
+                    "Coupon is required");
         }
 
         validateMoney(
                 subtotal,
                 "Order subtotal",
-                false
-        );
+                false);
 
         BigDecimal discount;
 
@@ -486,19 +465,19 @@ public class CouponService {
                 == DiscountType.PERCENTAGE) {
 
             discount = subtotal
+
                     .multiply(coupon.getDiscountValue())
+
                     .divide(
                             ONE_HUNDRED,
                             2,
-                            RoundingMode.HALF_UP
-                    );
+                            RoundingMode.HALF_UP);
 
             if (coupon.getMaximumDiscountAmount()
                     != null) {
 
                 discount = discount.min(
-                        coupon.getMaximumDiscountAmount()
-                );
+                        coupon.getMaximumDiscountAmount());
             }
 
         } else if (coupon.getDiscountType()
@@ -509,8 +488,7 @@ public class CouponService {
         } else {
 
             throw new InvalidCouponException(
-                    "Unsupported discount type"
-            );
+                    "Unsupported discount type");
         }
 
         discount = discount.min(subtotal);
@@ -520,7 +498,7 @@ public class CouponService {
 
 
     // ==========================================
-    // 14. VALIDATE MINIMUM PAYMENT
+    // 14. VALIDATE MINIMUM PAYMENT AMOUNT
     // ==========================================
 
     private void validateMinimumPaymentAmount(
@@ -530,20 +508,21 @@ public class CouponService {
         BigDecimal discountedSubtotal =
                 subtotal.subtract(discountAmount);
 
+        // Preserve the existing minimum discounted
+        // merchandise subtotal restriction.
+
         if (discountedSubtotal.compareTo(
                 MINIMUM_PAYMENT_AMOUNT) < 0) {
 
             throw new InvalidCouponException(
                     "Coupon would reduce the payable "
-                    + "subtotal below $0.50"
-            );
+                    + "subtotal below $0.50");
         }
     }
 
 
     // ==========================================
     // 15. VALIDATE COUPON ELIGIBILITY
-    // PREVIEW ONLY
     // ==========================================
 
     private BigDecimal validateCouponEligibility(
@@ -555,31 +534,26 @@ public class CouponService {
 
         validateMinimumOrderAmount(
                 coupon,
-                subtotal
-        );
+                subtotal);
 
         validatePreviewUsageLimits(
                 coupon,
-                customerId
-        );
+                customerId);
 
         BigDecimal discountAmount =
                 calculateDiscount(
                         coupon,
-                        subtotal
-                );
+                        subtotal);
 
         if (discountAmount.signum() <= 0) {
 
             throw new InvalidCouponException(
-                    "Coupon does not produce a valid discount"
-            );
+                    "Coupon does not produce a valid discount");
         }
 
         validateMinimumPaymentAmount(
                 subtotal,
-                discountAmount
-        );
+                discountAmount);
 
         return discountAmount;
     }
@@ -592,6 +566,25 @@ public class CouponService {
     private CouponResponse mapToResponse(
             Coupon coupon) {
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return mapToResponse(
+                coupon,
+                settings);
+    }
+
+
+    // ==========================================
+    // 16.1 MAP COUPON WITH SHARED SNAPSHOT
+    // ==========================================
+
+    private CouponResponse mapToResponse(
+            Coupon coupon,
+            ApplicationSettingSnapshot settings) {
+
+        validateSettings(settings);
+
         CouponResponse response =
                 new CouponResponse();
 
@@ -600,56 +593,48 @@ public class CouponService {
         response.setCode(coupon.getCode());
 
         response.setDescription(
-                coupon.getDescription()
-        );
+                coupon.getDescription());
 
         response.setDiscountType(
-                coupon.getDiscountType()
-        );
+                coupon.getDiscountType());
 
         response.setDiscountValue(
-                coupon.getDiscountValue()
-        );
+                coupon.getDiscountValue());
 
         response.setMinimumOrderAmount(
-                coupon.getMinimumOrderAmount()
-        );
+                coupon.getMinimumOrderAmount());
 
         response.setMaximumDiscountAmount(
-                coupon.getMaximumDiscountAmount()
-        );
+                coupon.getMaximumDiscountAmount());
 
         response.setUsageLimit(
-                coupon.getUsageLimit()
-        );
+                coupon.getUsageLimit());
 
         response.setPerCustomerLimit(
-                coupon.getPerCustomerLimit()
-        );
+                coupon.getPerCustomerLimit());
 
 
-        // Usage statistics
+        // ======================================
+        // USAGE STATISTICS
+        // ======================================
 
         long reservedCount =
                 couponUsageRepository
                 .countByCouponIdAndUsageStatus(
                         coupon.getId(),
-                        CouponUsageStatus.RESERVED
-                );
+                        CouponUsageStatus.RESERVED);
 
         long redeemedCount =
                 couponUsageRepository
                 .countByCouponIdAndUsageStatus(
                         coupon.getId(),
-                        CouponUsageStatus.REDEEMED
-                );
+                        CouponUsageStatus.REDEEMED);
 
         long releasedCount =
                 couponUsageRepository
                 .countByCouponIdAndUsageStatus(
                         coupon.getId(),
-                        CouponUsageStatus.RELEASED
-                );
+                        CouponUsageStatus.RELEASED);
 
         long countedUsages =
                 reservedCount + redeemedCount;
@@ -663,8 +648,7 @@ public class CouponService {
         response.setCountedUsages(countedUsages);
 
         response.setTotalUsageRecords(
-                countedUsages + releasedCount
-        );
+                countedUsages + releasedCount);
 
         Long remainingUsages = null;
 
@@ -673,27 +657,25 @@ public class CouponService {
             remainingUsages = Math.max(
                     0L,
                     coupon.getUsageLimit().longValue()
-                            - countedUsages
-            );
+                            - countedUsages);
         }
 
         response.setRemainingUsages(
-                remainingUsages
-        );
+                remainingUsages);
 
         BigDecimal totalRedeemedDiscount =
                 couponUsageRepository
                 .sumDiscountAmountByCouponIdAndStatus(
                         coupon.getId(),
-                        CouponUsageStatus.REDEEMED
-                );
+                        CouponUsageStatus.REDEEMED);
 
         response.setTotalRedeemedDiscount(
-                normalizeMoney(totalRedeemedDiscount)
-        );
+                normalizeMoney(totalRedeemedDiscount));
 
 
-        // Availability
+        // ======================================
+        // COUPON AVAILABILITY
+        // ======================================
 
         LocalDateTime now = LocalDateTime.now();
 
@@ -702,47 +684,47 @@ public class CouponService {
                 || remainingUsages > 0;
 
         response.setStartDate(
-                coupon.getStartDate()
-        );
+                coupon.getStartDate());
 
         response.setEndDate(
-                coupon.getEndDate()
-        );
+                coupon.getEndDate());
 
         response.setActive(coupon.isActive());
 
         response.setAvailable(
-                coupon.isAvailableAt(now)
-                && hasRemainingUsage
-        );
+
+                settings.isCouponEnabled()
+
+                && coupon.isAvailableAt(now)
+
+                && hasRemainingUsage);
 
         response.setExpired(
-                !now.isBefore(coupon.getEndDate())
-        );
+                !now.isBefore(coupon.getEndDate()));
 
         response.setUpcoming(
-                now.isBefore(coupon.getStartDate())
-        );
+                now.isBefore(coupon.getStartDate()));
 
 
-        // Soft deletion
+        // ======================================
+        // SOFT DELETION
+        // ======================================
 
         response.setDeleted(coupon.isDeleted());
 
         response.setDeletedAt(
-                coupon.getDeletedAt()
-        );
+                coupon.getDeletedAt());
 
 
-        // Audit timestamps
+        // ======================================
+        // AUDIT TIMESTAMPS
+        // ======================================
 
         response.setCreatedAt(
-                coupon.getCreatedAt()
-        );
+                coupon.getCreatedAt());
 
         response.setUpdatedAt(
-                coupon.getUpdatedAt()
-        );
+                coupon.getUpdatedAt());
 
         return response;
     }
@@ -757,17 +739,20 @@ public class CouponService {
     public CouponResponse createCoupon(
             CouponRequest request) {
 
-        String code = normalizeCode(
-                request.getCode()
-        );
+        if (request == null) {
 
-        if (couponRepository.existsByCodeIgnoreCase(
-                code)) {
+            throw new InvalidCouponException(
+                    "Coupon request is required");
+        }
+
+        String code = normalizeCode(
+                request.getCode());
+
+        if (couponRepository.existsByCodeIgnoreCase(code)) {
 
             throw new DuplicateCouponCodeException(
                     "Coupon code " + code
-                    + " already exists"
-            );
+                    + " already exists");
         }
 
         validateCouponConfiguration(
@@ -786,15 +771,13 @@ public class CouponService {
 
                 request.getStartDate(),
 
-                request.getEndDate()
-        );
+                request.getEndDate());
 
         if (!request.getEndDate().isAfter(
                 LocalDateTime.now())) {
 
             throw new InvalidCouponException(
-                    "Coupon expiration must be in the future"
-            );
+                    "Coupon expiration must be in the future");
         }
 
         Coupon coupon = new Coupon();
@@ -803,49 +786,39 @@ public class CouponService {
 
         coupon.setDescription(
                 normalizeDescription(
-                        request.getDescription()
-                )
-        );
+                        request.getDescription()));
 
         coupon.setDiscountType(
-                request.getDiscountType()
-        );
+                request.getDiscountType());
 
         coupon.setDiscountValue(
                 normalizeMoney(
-                        request.getDiscountValue()
-                )
-        );
+                        request.getDiscountValue()));
 
         coupon.setMinimumOrderAmount(
                 normalizeMoney(
-                        request.getMinimumOrderAmount()
-                )
-        );
+                        request.getMinimumOrderAmount()));
 
         coupon.setMaximumDiscountAmount(
+
                 request.getMaximumDiscountAmount() == null
+
                         ? null
+
                         : normalizeMoney(
-                                request.getMaximumDiscountAmount()
-                        )
-        );
+                                request.getMaximumDiscountAmount()));
 
         coupon.setUsageLimit(
-                request.getUsageLimit()
-        );
+                request.getUsageLimit());
 
         coupon.setPerCustomerLimit(
-                request.getPerCustomerLimit()
-        );
+                request.getPerCustomerLimit());
 
         coupon.setStartDate(
-                request.getStartDate()
-        );
+                request.getStartDate());
 
         coupon.setEndDate(
-                request.getEndDate()
-        );
+                request.getEndDate());
 
         coupon.setActive(true);
 
@@ -868,23 +841,26 @@ public class CouponService {
             Long couponId,
             UpdateCouponRequest request) {
 
+        if (request == null) {
+
+            throw new InvalidCouponException(
+                    "Coupon update request is required");
+        }
+
         Coupon coupon =
                 findCouponForUpdate(couponId);
 
         String code = normalizeCode(
-                request.getCode()
-        );
+                request.getCode());
 
         if (couponRepository
                 .existsByCodeIgnoreCaseAndIdNot(
                         code,
-                        couponId
-                )) {
+                        couponId)) {
 
             throw new DuplicateCouponCodeException(
                     "Coupon code " + code
-                    + " already exists"
-            );
+                    + " already exists");
         }
 
         validateCouponConfiguration(
@@ -903,85 +879,71 @@ public class CouponService {
 
                 request.getStartDate(),
 
-                request.getEndDate()
-        );
+                request.getEndDate());
 
         List<CouponUsage> countedUsages =
                 couponUsageRepository
                 .findCountedUsagesForUpdate(
                         couponId,
-                        COUNTED_STATUSES
-                );
+                        COUNTED_STATUSES);
 
         if (request.getUsageLimit() != null
+
                 && request.getUsageLimit()
-                   < countedUsages.size()) {
+                    < countedUsages.size()) {
 
             throw new InvalidCouponException(
                     "Usage limit cannot be lower than "
-                    + "existing reserved and redeemed usages"
-            );
+                    + "existing reserved and redeemed usages");
         }
 
-        // Keep previously used coupon codes immutable.
-
         if (!coupon.getCode().equals(code)
+
                 && couponUsageRepository
-                   .countByCouponId(couponId) > 0) {
+                    .countByCouponId(couponId) > 0) {
 
             throw new InvalidCouponException(
                     "Coupon code cannot be changed "
-                    + "after usage history exists"
-            );
+                    + "after usage history exists");
         }
 
         coupon.setCode(code);
 
         coupon.setDescription(
                 normalizeDescription(
-                        request.getDescription()
-                )
-        );
+                        request.getDescription()));
 
         coupon.setDiscountType(
-                request.getDiscountType()
-        );
+                request.getDiscountType());
 
         coupon.setDiscountValue(
                 normalizeMoney(
-                        request.getDiscountValue()
-                )
-        );
+                        request.getDiscountValue()));
 
         coupon.setMinimumOrderAmount(
                 normalizeMoney(
-                        request.getMinimumOrderAmount()
-                )
-        );
+                        request.getMinimumOrderAmount()));
 
         coupon.setMaximumDiscountAmount(
+
                 request.getMaximumDiscountAmount() == null
+
                         ? null
+
                         : normalizeMoney(
-                                request.getMaximumDiscountAmount()
-                        )
-        );
+                                request.getMaximumDiscountAmount()));
 
         coupon.setUsageLimit(
-                request.getUsageLimit()
-        );
+                request.getUsageLimit());
 
         coupon.setPerCustomerLimit(
-                request.getPerCustomerLimit()
-        );
+                request.getPerCustomerLimit());
 
         coupon.setStartDate(
-                request.getStartDate()
-        );
+                request.getStartDate());
 
         coupon.setEndDate(
-                request.getEndDate()
-        );
+                request.getEndDate());
 
         Coupon updatedCoupon =
                 couponRepository.saveAndFlush(coupon);
@@ -1015,8 +977,10 @@ public class CouponService {
                         page,
                         size,
                         sortBy,
-                        sortDirection
-                );
+                        sortDirection);
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
         Page<Coupon> coupons;
 
@@ -1026,24 +990,21 @@ public class CouponService {
                     .findByActiveAndDiscountTypeAndDeletedFalse(
                             active,
                             discountType,
-                            pageable
-                    );
+                            pageable);
 
         } else if (active != null) {
 
             coupons = couponRepository
                     .findByActiveAndDeletedFalse(
                             active,
-                            pageable
-                    );
+                            pageable);
 
         } else if (discountType != null) {
 
             coupons = couponRepository
                     .findByDiscountTypeAndDeletedFalse(
                             discountType,
-                            pageable
-                    );
+                            pageable);
 
         } else {
 
@@ -1052,8 +1013,10 @@ public class CouponService {
         }
 
         return new PageResponse<>(
-                coupons.map(this::mapToResponse)
-        );
+                coupons.map(coupon ->
+                        mapToResponse(
+                                coupon,
+                                settings)));
     }
 
 
@@ -1089,8 +1052,7 @@ public class CouponService {
                 LocalDateTime.now())) {
 
             throw new CouponExpiredException(
-                    "Expired coupon cannot be activated"
-            );
+                    "Expired coupon cannot be activated");
         }
 
         coupon.setActive(true);
@@ -1139,8 +1101,7 @@ public class CouponService {
         coupon.setDeleted(true);
 
         coupon.setDeletedAt(
-                LocalDateTime.now()
-        );
+                LocalDateTime.now());
 
         couponRepository.save(coupon);
     }
@@ -1148,6 +1109,29 @@ public class CouponService {
 
     // ==========================================
     // 24. VALIDATE CUSTOMER COUPON
+    // EXISTING PUBLIC METHOD
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
+    public CouponValidationResponse validateCoupon(
+            String email,
+            CouponValidationRequest request) {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return validateCoupon(
+                email,
+                request,
+                settings);
+    }
+
+
+    // ==========================================
+    // 24.1 VALIDATE COUPON WITH SHARED SETTINGS
     // ==========================================
 
     @Transactional(readOnly = true)
@@ -1158,47 +1142,163 @@ public class CouponService {
 
             String email,
 
-            CouponValidationRequest request) {
+            CouponValidationRequest request,
+
+            ApplicationSettingSnapshot settings) {
+
+        validateSettings(settings);
+
+        if (request == null) {
+
+            throw new InvalidCouponException(
+                    "Coupon validation request is required");
+        }
 
         Customer customer =
                 findCustomer(email);
 
         String code = normalizeCode(
-                request.getCouponCode()
-        );
+                request.getCouponCode());
 
         CartResponse cart =
-                cartService.getCart(email);
+                cartService.getCart(
+                        email,
+                        settings);
 
-        if (cart.getItems() == null
-                || cart.getItems().isEmpty()) {
-
-            throw new EmptyCartException(
-                    "Shopping cart is empty"
-            );
-        }
-
-        if (!cart.isCheckoutEligible()) {
-
-            throw new ProductUnavailableException(
-                    "Shopping cart contains unavailable "
-                    + "products or insufficient stock"
-            );
-        }
-        
-     // Merchandise subtotal after product-level discounts.
-     // Coupon discounts are applied to this amount.
-     // Do not deduct product discounts again.
-        
         BigDecimal subtotal =
                 normalizeMoney(cart.getTotalAmount());
 
         CouponValidationResponse response =
+                initializeValidationResponse(
+                        code,
+                        subtotal,
+                        settings);
+
+        if (!settings.isCouponEnabled()) {
+
+            response.setMessage(
+                    "Coupons are currently disabled");
+
+            return response;
+        }
+
+        validateCartForCoupon(cart);
+
+        return evaluateCoupon(
+                customer,
+                code,
+                subtotal,
+                settings);
+    }
+
+
+    // ==========================================
+    // 24.2 VALIDATE COUPON FOR CHECKOUT PREVIEW
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    @PreAuthorize(
+        "hasRole('CUSTOMER') and #p0 == authentication.name"
+    )
+    public CouponValidationResponse validateCoupon(
+
+            String email,
+
+            String couponCode,
+
+            BigDecimal subtotal,
+
+            ApplicationSettingSnapshot settings) {
+
+        validateSettings(settings);
+
+        Customer customer =
+                findCustomer(email);
+
+        String code =
+                normalizeCode(couponCode);
+
+        // Subtotal must be calculated by a trusted
+        // backend service, not supplied by the client.
+
+        validateMoney(
+                subtotal,
+                "Checkout merchandise subtotal",
+                true);
+
+        BigDecimal normalizedSubtotal =
+                normalizeMoney(subtotal);
+
+        return evaluateCoupon(
+                customer,
+                code,
+                normalizedSubtotal,
+                settings);
+    }
+
+
+    // ==========================================
+    // 25. VALIDATE CART FOR COUPON
+    // ==========================================
+
+    private void validateCartForCoupon(
+            CartResponse cart) {
+
+        if (cart == null
+
+                || cart.getItems() == null
+
+                || cart.getItems().isEmpty()) {
+
+            throw new EmptyCartException(
+                    "Shopping cart is empty");
+        }
+
+        boolean validCartItems =
+                cart.getItems().stream()
+
+                .allMatch(item ->
+
+                        item != null
+
+                        && item.isProductAvailable()
+
+                        && item.isSufficientStock()
+
+                        && item.getQuantity() > 0
+
+                        && item.getUnitPrice() != null
+
+                        && item.getUnitPrice().signum() > 0);
+
+        if (!validCartItems) {
+
+            throw new ProductUnavailableException(
+                    "Shopping cart contains unavailable "
+                    + "products or insufficient stock");
+        }
+    }
+
+
+    // ==========================================
+    // 26. INITIALIZE VALIDATION RESPONSE
+    // ==========================================
+
+    private CouponValidationResponse initializeValidationResponse(
+
+            String couponCode,
+
+            BigDecimal subtotal,
+
+            ApplicationSettingSnapshot settings) {
+
+        CouponValidationResponse response =
                 new CouponValidationResponse();
 
-        response.setCouponCode(code);
+        response.setCouponCode(couponCode);
 
-        response.setCurrency(CURRENCY);
+        response.setCurrency(
+                settings.getCurrency());
 
         response.setSubtotal(subtotal);
 
@@ -1208,48 +1308,151 @@ public class CouponService {
 
         response.setAdditionalAmountRequired(ZERO);
 
-        Coupon coupon = couponRepository
-                .findByCodeIgnoreCaseAndDeletedFalse(code)
-                .orElse(null);
+        response.setValid(false);
 
-        if (coupon == null) {
+        return response;
+    }
 
-            response.setValid(false);
 
-            response.setMessage("Coupon not found");
+    // ==========================================
+    // 27. POPULATE COUPON METADATA
+    // ==========================================
+
+    private void populateCouponMetadata(
+
+            CouponValidationResponse response,
+
+            Coupon coupon,
+
+            BigDecimal subtotal) {
+
+        response.setCouponCode(
+                coupon.getCode());
+
+        response.setDescription(
+                coupon.getDescription());
+
+        response.setDiscountType(
+                coupon.getDiscountType());
+
+        response.setDiscountValue(
+                coupon.getDiscountValue());
+
+        response.setMinimumOrderAmount(
+                coupon.getMinimumOrderAmount());
+
+        response.setMaximumDiscountAmount(
+                coupon.getMaximumDiscountAmount());
+
+        response.setEndDate(
+                coupon.getEndDate());
+
+        BigDecimal additionalAmountRequired =
+                coupon.getMinimumOrderAmount()
+
+                .subtract(subtotal)
+
+                .max(ZERO);
+
+        response.setAdditionalAmountRequired(
+                normalizeMoney(additionalAmountRequired));
+    }
+
+
+    // ==========================================
+    // 28. EVALUATE COUPON
+    // SHARED READ-ONLY VALIDATION LOGIC
+    // ==========================================
+
+    private CouponValidationResponse evaluateCoupon(
+
+            Customer customer,
+
+            String couponCode,
+
+            BigDecimal subtotal,
+
+            ApplicationSettingSnapshot settings) {
+
+        CouponValidationResponse response =
+                initializeValidationResponse(
+                        couponCode,
+                        subtotal,
+                        settings);
+
+
+        // ======================================
+        // GLOBAL COUPON CONFIGURATION
+        // ======================================
+
+        if (!settings.isCouponEnabled()) {
+
+            response.setMessage(
+                    "Coupons are currently disabled");
 
             return response;
         }
 
-        response.setDescription(
-                coupon.getDescription()
-        );
 
-        response.setDiscountType(
-                coupon.getDiscountType()
-        );
+        // ======================================
+        // VALIDATE MERCHANDISE SUBTOTAL
+        // ======================================
 
-        response.setDiscountValue(
-                coupon.getDiscountValue()
-        );
+        if (subtotal.signum() <= 0) {
 
-        response.setMinimumOrderAmount(
-                coupon.getMinimumOrderAmount()
-        );
+            response.setMessage(
+                    "Shopping cart subtotal must be positive");
 
-        response.setMaximumDiscountAmount(
-                coupon.getMaximumDiscountAmount()
-        );
+            return response;
+        }
 
-        response.setEndDate(
-                coupon.getEndDate()
-        );
+        try {
 
-        response.setAdditionalAmountRequired(
-                coupon.getMinimumOrderAmount()
-                        .subtract(subtotal)
-                        .max(ZERO)
-        );
+            validateMoney(
+                    subtotal,
+                    "Order subtotal",
+                    false);
+
+        } catch (InvalidCouponException ex) {
+
+            response.setMessage(ex.getMessage());
+
+            return response;
+        }
+
+
+        // ======================================
+        // RETRIEVE COUPON
+        // ======================================
+
+        Coupon coupon =
+                couponRepository
+                .findByCodeIgnoreCaseAndDeletedFalse(
+                        couponCode)
+                .orElse(null);
+
+        if (coupon == null) {
+
+            response.setMessage(
+                    "Coupon not found");
+
+            return response;
+        }
+
+
+        // ======================================
+        // POPULATE COUPON INFORMATION
+        // ======================================
+
+        populateCouponMetadata(
+                response,
+                coupon,
+                subtotal);
+
+
+        // ======================================
+        // VALIDATE COUPON ELIGIBILITY
+        // ======================================
 
         try {
 
@@ -1257,24 +1460,24 @@ public class CouponService {
                     validateCouponEligibility(
                             coupon,
                             customer.getId(),
-                            subtotal
-                    );
+                            subtotal);
+
+            BigDecimal discountedSubtotal =
+                    normalizeMoney(
+                            subtotal.subtract(discountAmount));
 
             response.setValid(true);
 
             response.setMessage(
-                    "Coupon is eligible for checkout"
-            );
+                    "Coupon is valid for the current cart");
 
             response.setDiscountAmount(
-                    discountAmount
-            );
+                    discountAmount);
 
             response.setDiscountedSubtotal(
-                    normalizeMoney(
-                            subtotal.subtract(discountAmount)
-                    )
-            );
+                    discountedSubtotal);
+
+            response.setAdditionalAmountRequired(ZERO);
 
         } catch (
 
@@ -1295,11 +1498,76 @@ public class CouponService {
             response.setValid(false);
 
             response.setMessage(
-                    ex.getMessage()
-            );
+                    ex.getMessage());
+
+            response.setDiscountAmount(ZERO);
+
+            response.setDiscountedSubtotal(subtotal);
         }
+
+        // No coupon usage is reserved here.
+        // Actual checkout must independently validate
+        // and reserve coupon usage inside a transaction.
 
         return response;
     }
 
+
+    // ==========================================
+    // 29. CHECK GLOBAL COUPON CONFIGURATION
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public boolean isCouponEnabled() {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return isCouponEnabled(settings);
+    }
+
+
+    // ==========================================
+    // 29.1 CHECK COUPON WITH SHARED SNAPSHOT
+    // ==========================================
+
+    public boolean isCouponEnabled(
+            ApplicationSettingSnapshot settings) {
+
+        validateSettings(settings);
+
+        return settings.isCouponEnabled();
+    }
+
+
+    // ==========================================
+    // 30. VALIDATE GLOBAL COUPON AVAILABILITY
+    // ==========================================
+
+    public void validateCouponEnabled(
+            ApplicationSettingSnapshot settings) {
+
+        validateSettings(settings);
+
+        if (!settings.isCouponEnabled()) {
+
+            throw new CouponNotAvailableException(
+                    "Coupons are currently disabled");
+        }
+    }
+
+
+    // ==========================================
+    // 31. VALIDATE CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    private void validateSettings(
+            ApplicationSettingSnapshot settings) {
+
+        if (settings == null) {
+
+            throw new IllegalStateException(
+                    "Application configuration snapshot is required");
+        }
+    }
 }

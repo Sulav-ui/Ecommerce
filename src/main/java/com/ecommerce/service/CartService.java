@@ -28,15 +28,14 @@ import com.ecommerce.exception.ProductUnavailableException;
 import com.ecommerce.exception.InventoryNotFoundException;
 import com.ecommerce.exception.InsufficientStockException;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.AddCartItemRequest;
 import com.ecommerce.dto.UpdateCartItemRequest;
 import com.ecommerce.dto.CartItemResponse;
 import com.ecommerce.dto.CartResponse;
 
-
 @Service
 public class CartService {
-
 
     // ==========================================
     // 1. CONSTANTS
@@ -44,8 +43,6 @@ public class CartService {
 
     private static final BigDecimal ZERO =
             BigDecimal.ZERO.setScale(2);
-
-    private static final String CURRENCY = "USD";
 
 
     // ==========================================
@@ -64,24 +61,30 @@ public class CartService {
 
     private final ProductPricingService productPricingService;
 
+    private final ApplicationSettingService
+            applicationSettingService;
+
+    private final CartConfigurationService
+            cartConfigurationService;
+
+    private final PaymentConfigurationService
+            paymentConfigurationService;
+
 
     // ==========================================
     // 3. CONSTRUCTOR INJECTION
     // ==========================================
 
     public CartService(
-
             CartRepository cartRepository,
-
             CartItemRepository cartItemRepository,
-
             CustomerRepository customerRepository,
-
             ProductRepository productRepository,
-
             InventoryRepository inventoryRepository,
-
-            ProductPricingService productPricingService
+            ProductPricingService productPricingService,
+            ApplicationSettingService applicationSettingService,
+            CartConfigurationService cartConfigurationService,
+            PaymentConfigurationService paymentConfigurationService
     ) {
 
         this.cartRepository = cartRepository;
@@ -95,6 +98,15 @@ public class CartService {
         this.inventoryRepository = inventoryRepository;
 
         this.productPricingService = productPricingService;
+
+        this.applicationSettingService =
+                applicationSettingService;
+
+        this.cartConfigurationService =
+                cartConfigurationService;
+
+        this.paymentConfigurationService =
+                paymentConfigurationService;
     }
 
 
@@ -109,7 +121,6 @@ public class CartService {
         return customerRepository.findByEmail(email)
 
                 .orElseThrow(() ->
-
                         new InvalidCredentialsException(
                                 "Authentication required"
                         )
@@ -128,7 +139,6 @@ public class CartService {
         return customerRepository.findByEmailForUpdate(email)
 
                 .orElseThrow(() ->
-
                         new InvalidCredentialsException(
                                 "Authentication required"
                         )
@@ -147,7 +157,6 @@ public class CartService {
         return cartRepository.findByCustomerId(customerId)
 
                 .orElseThrow(() ->
-
                         new CartNotFoundException(
                                 "Shopping cart not found"
                         )
@@ -163,9 +172,9 @@ public class CartService {
             Customer customer
     ) {
 
-        return cartRepository.findByCustomerId(
-                customer.getId()
-        )
+        return cartRepository
+
+                .findByCustomerId(customer.getId())
 
                 .orElseGet(() -> {
 
@@ -183,9 +192,7 @@ public class CartService {
     // ==========================================
 
     private CartItem findOwnedCartItem(
-
             Long itemId,
-
             Long cartId
     ) {
 
@@ -194,7 +201,6 @@ public class CartService {
                 .findByIdAndCartId(itemId, cartId)
 
                 .orElseThrow(() ->
-
                         new CartItemNotFoundException(
                                 "Cart item not found"
                         )
@@ -215,7 +221,6 @@ public class CartService {
                 .findByIdAndDeletedFalse(productId)
 
                 .orElseThrow(() ->
-
                         new ProductNotFoundException(
                                 "Product not found"
                         )
@@ -272,9 +277,7 @@ public class CartService {
     // ==========================================
 
     private void validateAvailableStock(
-
             Long productId,
-
             int quantity
     ) {
 
@@ -283,7 +286,6 @@ public class CartService {
                 .findByProductId(productId)
 
                 .orElseThrow(() ->
-
                         new InventoryNotFoundException(
                                 "Inventory not found for this product"
                         )
@@ -306,9 +308,7 @@ public class CartService {
             Cart cart
     ) {
 
-        cart.setUpdatedAt(
-                LocalDateTime.now()
-        );
+        cart.setUpdatedAt(LocalDateTime.now());
 
         cartRepository.saveAndFlush(cart);
     }
@@ -320,11 +320,16 @@ public class CartService {
 
     @Transactional
     public CartResponse addItemToCart(
-
             String email,
-
             AddCartItemRequest request
     ) {
+
+        if (request == null) {
+
+            throw new IllegalArgumentException(
+                    "Add cart item request is required"
+            );
+        }
 
         Long productId = request.getProductId();
 
@@ -352,6 +357,12 @@ public class CartService {
                 getCustomerForUpdate(email);
 
 
+        // Retrieve configuration snapshot
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
         // Verify product availability
 
         Product product =
@@ -364,48 +375,60 @@ public class CartService {
                 getOrCreateCart(customer);
 
 
+        // Retrieve current number of distinct cart items
+
+        long currentItemCount =
+                cartItemRepository.countByCartId(
+                        cart.getId()
+                );
+
+
         // Check whether product already exists
 
         Optional<CartItem> existingItem =
                 cartItemRepository
 
                         .findByCartIdAndProductId(
-
                                 cart.getId(),
-
                                 productId
                         );
+
+
+        // Resolve current quantity
+
+        int currentQuantity =
+                existingItem
+
+                        .map(CartItem::getQuantity)
+
+                        .orElse(0);
+
+
+        // Validate configured cart capacity and quantity.
+        // This also protects against integer overflow.
+
+        int newQuantity =
+                cartConfigurationService.validateAddToCart(
+                        currentItemCount,
+                        existingItem.isPresent(),
+                        currentQuantity,
+                        quantity,
+                        settings
+                );
+
+
+        // Validate combined quantity against inventory
+
+        validateAvailableStock(
+                productId,
+                newQuantity
+        );
+
 
         if (existingItem.isPresent()) {
 
             CartItem cartItem =
                     existingItem.get();
-
-
-            // Prevent integer overflow
-
-            if (quantity > Integer.MAX_VALUE
-                    - cartItem.getQuantity()) {
-
-                throw new IllegalArgumentException(
-                        "Cart quantity exceeds the "
-                                + "maximum allowed limit"
-                );
-            }
-
-
-            // Calculate combined quantity
-
-            int newQuantity =
-                    cartItem.getQuantity() + quantity;
-
-
-            // Validate combined quantity
-
-            validateAvailableStock(
-                    productId,
-                    newQuantity
-            );
 
 
             // Update existing cart item
@@ -417,14 +440,6 @@ public class CartService {
         } else {
 
 
-            // Validate available stock
-
-            validateAvailableStock(
-                    productId,
-                    quantity
-            );
-
-
             // Create new cart item
 
             CartItem cartItem = new CartItem();
@@ -433,7 +448,7 @@ public class CartService {
 
             cartItem.setProduct(product);
 
-            cartItem.setQuantity(quantity);
+            cartItem.setQuantity(newQuantity);
 
             cartItemRepository.saveAndFlush(cartItem);
         }
@@ -444,9 +459,12 @@ public class CartService {
         updateCartTimestamp(cart);
 
 
-        // Return cart with current effective prices
+        // Return cart using the same configuration snapshot
 
-        return mapToCartResponse(cart);
+        return mapToCartResponse(
+                cart,
+                settings
+        );
     }
 
 
@@ -455,10 +473,9 @@ public class CartService {
     // ==========================================
 
     private CartItemResponse mapToCartItemResponse(
-
             CartItem cartItem,
-
-            LocalDateTime pricingTime
+            LocalDateTime pricingTime,
+            ApplicationSettingSnapshot settings
     ) {
 
         Product product =
@@ -488,14 +505,13 @@ public class CartService {
                 );
 
 
-        // Calculate current effective selling price
+        // Calculate configuration-aware selling price
 
         BigDecimal effectiveUnitPrice =
                 productPricingService.getEffectivePrice(
-
                         product,
-
-                        pricingTime
+                        pricingTime,
+                        settings
                 );
 
 
@@ -504,10 +520,9 @@ public class CartService {
         BigDecimal discountPercentage =
                 productPricingService
                         .getEffectiveDiscountPercentage(
-
                                 product,
-
-                                pricingTime
+                                pricingTime,
+                                settings
                         );
 
 
@@ -523,10 +538,9 @@ public class CartService {
 
         boolean discountEffective =
                 productPricingService.isDiscountEffective(
-
                         product,
-
-                        pricingTime
+                        pricingTime,
+                        settings
                 );
 
 
@@ -650,9 +664,9 @@ public class CartService {
     // ==========================================
 
     private CartResponse mapToCartResponse(
-            Cart cart
+            Cart cart,
+            ApplicationSettingSnapshot settings
     ) {
-
 
         // Use a single pricing timestamp for all items
 
@@ -672,12 +686,10 @@ public class CartService {
                         .stream()
 
                         .map(item ->
-
                                 mapToCartItemResponse(
-
                                         item,
-
-                                        pricingTime
+                                        pricingTime,
+                                        settings
                                 )
                         )
 
@@ -743,20 +755,13 @@ public class CartService {
                         );
 
 
-        // Determine checkout eligibility
+        // Determine configuration-aware checkout eligibility
 
         boolean checkoutEligible =
-                !items.isEmpty()
-
-                        && items.stream().allMatch(item ->
-
-                                item.isProductAvailable()
-
-                                        && item.isSufficientStock()
-
-                                        && item.getUnitPrice()
-                                                .signum() > 0
-                        );
+                determineCheckoutEligibility(
+                        items,
+                        settings
+                );
 
 
         // Build cart response
@@ -785,7 +790,9 @@ public class CartService {
 
         response.setTotalAmount(totalAmount);
 
-        response.setCurrency(CURRENCY);
+        response.setCurrency(
+                settings.getCurrency()
+        );
 
 
         // Checkout eligibility
@@ -813,7 +820,9 @@ public class CartService {
     // 17. CREATE EMPTY CART RESPONSE
     // ==========================================
 
-    private CartResponse createEmptyCartResponse() {
+    private CartResponse createEmptyCartResponse(
+            ApplicationSettingSnapshot settings
+    ) {
 
         CartResponse response =
                 new CartResponse();
@@ -832,7 +841,9 @@ public class CartService {
 
         response.setTotalAmount(ZERO);
 
-        response.setCurrency(CURRENCY);
+        response.setCurrency(
+                settings.getCurrency()
+        );
 
         response.setCheckoutEligible(false);
 
@@ -853,6 +864,25 @@ public class CartService {
             String email
     ) {
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return getCart(email, settings);
+    }
+
+
+    // ==========================================
+    // 18.1 GET CUSTOMER CART WITH EXISTING SNAPSHOT
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public CartResponse getCart(
+            String email,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateSettings(settings);
+
 
         // Retrieve authenticated customer
 
@@ -868,9 +898,16 @@ public class CartService {
                         customer.getId()
                 )
 
-                .map(this::mapToCartResponse)
+                .map(cart ->
+                        mapToCartResponse(
+                                cart,
+                                settings
+                        )
+                )
 
-                .orElseGet(this::createEmptyCartResponse);
+                .orElseGet(() ->
+                        createEmptyCartResponse(settings)
+                );
     }
 
 
@@ -880,13 +917,17 @@ public class CartService {
 
     @Transactional
     public CartResponse updateCartItemQuantity(
-
             String email,
-
             Long itemId,
-
             UpdateCartItemRequest request
     ) {
+
+        if (request == null) {
+
+            throw new IllegalArgumentException(
+                    "Update cart item request is required"
+            );
+        }
 
 
         // Validate cart item ID
@@ -913,6 +954,12 @@ public class CartService {
                 getCustomerForUpdate(email);
 
 
+        // Retrieve configuration snapshot
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
         // Retrieve customer's cart
 
         Cart cart =
@@ -925,29 +972,46 @@ public class CartService {
 
         CartItem cartItem =
                 findOwnedCartItem(
-
                         itemId,
-
                         cart.getId()
                 );
 
 
-        // Verify product availability
+        // Retrieve existing quantity
 
-        Product product =
-                findAvailableProduct(
-                        cartItem.getProduct().getId()
-                );
+        int currentQuantity =
+                cartItem.getQuantity();
 
 
-        // Validate requested quantity against inventory
+        // Validate configured quantity limit.
+        // Reductions remain possible when the administrator
+        // lowers the maximum permitted quantity.
 
-        validateAvailableStock(
-
-                product.getId(),
-
-                quantity
+        cartConfigurationService.validateQuantityUpdate(
+                currentQuantity,
+                quantity,
+                settings
         );
+
+
+        // Only quantity increases require the product
+        // to be available and have sufficient inventory.
+        //
+        // Customers may reduce an existing quantity
+        // even when the product is unavailable.
+
+        if (quantity > currentQuantity) {
+
+            Product product =
+                    findAvailableProduct(
+                            cartItem.getProduct().getId()
+                    );
+
+            validateAvailableStock(
+                    product.getId(),
+                    quantity
+            );
+        }
 
 
         // Replace existing quantity
@@ -967,7 +1031,10 @@ public class CartService {
 
         // Return updated cart with current pricing
 
-        return mapToCartResponse(cart);
+        return mapToCartResponse(
+                cart,
+                settings
+        );
     }
 
 
@@ -977,12 +1044,9 @@ public class CartService {
 
     @Transactional
     public CartResponse removeCartItem(
-
             String email,
-
             Long itemId
     ) {
-
 
         // Validate cart item ID
 
@@ -1000,6 +1064,12 @@ public class CartService {
                 getCustomerForUpdate(email);
 
 
+        // Retrieve configuration snapshot
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
         // Retrieve customer's cart
 
         Cart cart =
@@ -1012,9 +1082,7 @@ public class CartService {
 
         CartItem cartItem =
                 findOwnedCartItem(
-
                         itemId,
-
                         cart.getId()
                 );
 
@@ -1036,7 +1104,10 @@ public class CartService {
 
         // Return updated shopping cart
 
-        return mapToCartResponse(cart);
+        return mapToCartResponse(
+                cart,
+                settings
+        );
     }
 
 
@@ -1049,11 +1120,16 @@ public class CartService {
             String email
     ) {
 
-
         // Retrieve and lock authenticated customer
 
         Customer customer =
                 getCustomerForUpdate(email);
+
+
+        // Retrieve configuration snapshot
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
 
         // Retrieve customer's shopping cart
@@ -1068,7 +1144,7 @@ public class CartService {
 
         if (optionalCart.isEmpty()) {
 
-            return createEmptyCartResponse();
+            return createEmptyCartResponse(settings);
         }
 
         Cart cart = optionalCart.get();
@@ -1080,7 +1156,10 @@ public class CartService {
                 cart.getId()
         ) == 0) {
 
-            return mapToCartResponse(cart);
+            return mapToCartResponse(
+                    cart,
+                    settings
+            );
         }
 
 
@@ -1103,7 +1182,180 @@ public class CartService {
 
         // Return empty shopping cart
 
-        return mapToCartResponse(cart);
+        return mapToCartResponse(
+                cart,
+                settings
+        );
     }
 
+
+    // ==========================================
+    // 22. DETERMINE CHECKOUT ELIGIBILITY
+    // ==========================================
+
+    private boolean determineCheckoutEligibility(
+            List<CartItemResponse> items,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateSettings(settings);
+
+
+        // Cart must contain at least one item
+
+        if (items == null || items.isEmpty()) {
+
+            return false;
+        }
+
+
+        // Check maintenance mode and checkout configuration
+
+        if (!cartConfigurationService
+                .isCartCheckoutAvailable(settings)) {
+
+            return false;
+        }
+
+
+        // Check payment gateway and payment method availability
+
+        if (!paymentConfigurationService
+                .isCheckoutAvailable(settings)) {
+
+            return false;
+        }
+
+
+        // Check maximum number of distinct cart items
+
+        if (!cartConfigurationService.isCartWithinItemLimit(
+                items.size(),
+                settings
+        )) {
+
+            return false;
+        }
+
+
+        // Validate each cart item
+
+        return items.stream().allMatch(item ->
+
+                item.isProductAvailable()
+
+                        && item.isSufficientStock()
+
+                        && item.getUnitPrice() != null
+
+                        && item.getUnitPrice().signum() > 0
+
+                        && cartConfigurationService
+                                .isQuantityWithinLimit(
+                                        item.getQuantity(),
+                                        settings
+                                )
+        );
+    }
+
+
+    // ==========================================
+    // 23. VALIDATE CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    private void validateSettings(
+            ApplicationSettingSnapshot settings
+    ) {
+
+        if (settings == null) {
+
+            throw new IllegalStateException(
+                    "Application configuration snapshot is required"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 24. GET MAXIMUM CART ITEMS
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public int getMaximumCartItems() {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return cartConfigurationService
+                .getMaximumCartItems(settings);
+    }
+
+
+    // ==========================================
+    // 25. GET MAXIMUM QUANTITY PER ITEM
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public int getMaximumQuantityPerItem() {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return cartConfigurationService
+                .getMaximumQuantityPerItem(settings);
+    }
+
+
+    // ==========================================
+    // 26. GET REMAINING CART ITEM CAPACITY
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public long getRemainingCartItemCapacity(
+            String email
+    ) {
+
+        Customer customer =
+                getCustomerByEmail(email);
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        long currentItemCount =
+                cartRepository
+
+                        .findByCustomerId(customer.getId())
+
+                        .map(cart ->
+                                cartItemRepository.countByCartId(
+                                        cart.getId()
+                                )
+                        )
+
+                        .orElse(0L);
+
+        return cartConfigurationService
+                .getRemainingCartItemCapacity(
+                        currentItemCount,
+                        settings
+                );
+    }
+
+
+    // ==========================================
+    // 27. CHECK CART CHECKOUT AVAILABILITY
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public boolean isCartCheckoutAvailable() {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return cartConfigurationService
+                        .isCartCheckoutAvailable(settings)
+
+                && paymentConfigurationService
+                        .isCheckoutAvailable(settings);
+    }
 }

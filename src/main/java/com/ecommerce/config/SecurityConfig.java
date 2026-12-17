@@ -20,6 +20,7 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
+
     // ==========================================
     // 1. CONSTRUCTOR
     // ==========================================
@@ -79,6 +80,17 @@ public class SecurityConfig {
 
 
                 // ==========================================
+                // PUBLIC APPLICATION CONFIGURATION
+                // ==========================================
+
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/api/configuration",
+                    "/api/configuration/payment-methods"
+                ).permitAll()
+
+
+                // ==========================================
                 // STRIPE WEBHOOK ENDPOINT
                 // ==========================================
 
@@ -132,7 +144,12 @@ public class SecurityConfig {
                     "/api/test/**"
                 ).authenticated()
 
-
+                .requestMatchers(
+                        "/api/checkout",
+                        "/api/checkout/**"
+                ).hasRole("CUSTOMER")
+                
+                
                 // ==========================================
                 // DENY UNDEFINED ENDPOINTS
                 // ==========================================
@@ -233,5 +250,4 @@ public class SecurityConfig {
 
         return registration;
     }
-
 }

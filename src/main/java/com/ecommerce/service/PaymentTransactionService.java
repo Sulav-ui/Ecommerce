@@ -22,7 +22,6 @@ import com.ecommerce.entity.StockReservation;
 
 import com.ecommerce.enums.OrderStatus;
 import com.ecommerce.enums.PaymentGateway;
-import com.ecommerce.enums.PaymentMethod;
 import com.ecommerce.enums.PaymentStatus;
 import com.ecommerce.enums.PaymentTransactionStatus;
 import com.ecommerce.enums.ReservationStatus;
@@ -31,7 +30,6 @@ import com.ecommerce.exception.OrderNotFoundException;
 import com.ecommerce.exception.PaymentNotFoundException;
 import com.ecommerce.exception.PaymentProcessingException;
 import com.ecommerce.exception.InvalidPaymentStatusException;
-import com.ecommerce.exception.InvalidPaymentMethodException;
 import com.ecommerce.exception.PaymentTransactionNotFoundException;
 
 import com.ecommerce.repository.CustomerRepository;
@@ -67,6 +65,12 @@ public class PaymentTransactionService {
     private final PaymentNotificationPublisher
             paymentNotificationPublisher;
 
+    private final PaymentConfigurationService
+            paymentConfigurationService;
+
+    private final InventoryConfigurationService
+            inventoryConfigurationService;
+
 
     // ==========================================
     // 1. CONSTRUCTOR
@@ -79,7 +83,9 @@ public class PaymentTransactionService {
             PaymentTransactionRepository paymentTransactionRepository,
             StockReservationRepository stockReservationRepository,
             OrderService orderService,
-            PaymentNotificationPublisher paymentNotificationPublisher) {
+            PaymentNotificationPublisher paymentNotificationPublisher,
+            PaymentConfigurationService paymentConfigurationService,
+            InventoryConfigurationService inventoryConfigurationService) {
 
         this.customerRepository = customerRepository;
 
@@ -97,6 +103,12 @@ public class PaymentTransactionService {
 
         this.paymentNotificationPublisher =
                 paymentNotificationPublisher;
+
+        this.paymentConfigurationService =
+                paymentConfigurationService;
+
+        this.inventoryConfigurationService =
+                inventoryConfigurationService;
     }
 
 
@@ -145,8 +157,7 @@ public class PaymentTransactionService {
         if (email == null || email.isBlank()) {
 
             throw new IllegalArgumentException(
-                    "Customer email is required"
-            );
+                    "Customer email is required");
         }
 
         String normalizedEmail =
@@ -156,15 +167,12 @@ public class PaymentTransactionService {
                 .findByEmail(normalizedEmail)
                 .orElseThrow(() ->
                         new PaymentProcessingException(
-                                "Customer account is unavailable"
-                        )
-                );
+                                "Customer account is unavailable"));
 
         if (!customer.isActive()) {
 
             throw new PaymentProcessingException(
-                    "Customer account is inactive"
-            );
+                    "Customer account is inactive");
         }
 
         return customer;
@@ -182,13 +190,10 @@ public class PaymentTransactionService {
         return orderRepository
                 .findByIdAndCustomerIdForUpdate(
                         orderId,
-                        customerId
-                )
+                        customerId)
                 .orElseThrow(() ->
                         new OrderNotFoundException(
-                                "Order not found"
-                        )
-                );
+                                "Order not found"));
     }
 
 
@@ -198,12 +203,17 @@ public class PaymentTransactionService {
 
     private void validateOrderForPayment(Order order) {
 
+        if (order == null) {
+
+            throw new IllegalArgumentException(
+                    "Order is required");
+        }
+
         if (order.getOrderStatus()
                 != OrderStatus.PENDING_PAYMENT) {
 
             throw new InvalidPaymentStatusException(
-                    "Order is not awaiting payment"
-            );
+                    "Order is not awaiting payment");
         }
 
         if (order.getPaymentStatus()
@@ -213,40 +223,17 @@ public class PaymentTransactionService {
                 != PaymentStatus.FAILED) {
 
             throw new InvalidPaymentStatusException(
-                    "Order payment status is invalid"
-            );
+                    "Order payment status is invalid");
         }
 
-        if (order.getTotalAmount() == null
+        // Validate the existing order's payment snapshot.
+        // Do not apply current checkout limits or discounts.
 
-                || order.getTotalAmount().compareTo(
-                        new BigDecimal("0.50")) < 0
-
-                || order.getTotalAmount().compareTo(
-                        new BigDecimal("999999.99")) > 0) {
-
-            throw new PaymentProcessingException(
-                    "Order amount is outside supported payment limits"
-            );
-        }
-
-        if (!"USD".equalsIgnoreCase(order.getCurrency())) {
-
-            throw new PaymentProcessingException(
-                    "Unsupported payment currency"
-            );
-        }
-
-        if (order.getPaymentMethod()
-                != PaymentMethod.CREDIT_CARD
-
-                && order.getPaymentMethod()
-                != PaymentMethod.DEBIT_CARD) {
-
-            throw new InvalidPaymentMethodException(
-                    "Only credit and debit cards are supported"
-            );
-        }
+        paymentConfigurationService
+                .validateExistingOrderPayment(
+                        order.getPaymentMethod(),
+                        order.getTotalAmount(),
+                        order.getCurrency());
     }
 
 
@@ -254,53 +241,59 @@ public class PaymentTransactionService {
     // 8. VALIDATE INVENTORY RESERVATIONS
     // ==========================================
 
- private void validateStockReservations(
-         Order order,
-         boolean enforceExpiration) {
+    private void validateStockReservations(
+            Order order,
+            boolean enforceExpiration) {
 
-     List<StockReservation> reservations =
-             stockReservationRepository
-                     .findByOrderIdForUpdate(
-                             order.getId()
-                     );
+        List<StockReservation> reservations =
+                stockReservationRepository
+                        .findByOrderIdForUpdate(order.getId());
 
-     if (reservations.isEmpty()) {
+        if (reservations.isEmpty()) {
 
-         throw new PaymentProcessingException(
-                 "Order inventory reservations are missing"
-         );
-     }
+            throw new PaymentProcessingException(
+                    "Order inventory reservations are missing");
+        }
 
-     LocalDateTime currentTime =
-             LocalDateTime.now();
+        LocalDateTime currentTime =
+                LocalDateTime.now();
 
-     for (StockReservation reservation : reservations) {
+        for (StockReservation reservation : reservations) {
 
-         if (reservation.getReservationStatus()
-                 != ReservationStatus.RESERVED) {
+            if (reservation.getReservationStatus()
+                    != ReservationStatus.RESERVED) {
 
-             throw new PaymentProcessingException(
-                     "Order inventory reservation is invalid"
-             );
-         }
+                throw new PaymentProcessingException(
+                        "Order inventory reservation is invalid");
+            }
 
-         if (reservation.getExpiresAt() == null) {
+            if (reservation.getQuantity() <= 0) {
 
-             throw new PaymentProcessingException(
-                     "Inventory reservation expiration is missing"
-             );
-         }
+                throw new PaymentProcessingException(
+                        "Inventory reservation quantity is invalid");
+            }
 
-         if (enforceExpiration
-                 && !reservation.getExpiresAt()
-                         .isAfter(currentTime)) {
+            if (reservation.getExpiresAt() == null) {
 
-             throw new PaymentProcessingException(
-                     "Order inventory reservation has expired"
-             );
-         }
-     }
- }
+                throw new PaymentProcessingException(
+                        "Inventory reservation expiration is missing");
+            }
+
+            // Use the original stored expiration timestamp.
+            // Do not recalculate using current reservation settings.
+
+            if (enforceExpiration
+
+                    && inventoryConfigurationService
+                            .isReservationExpired(
+                                    reservation.getExpiresAt(),
+                                    currentTime)) {
+
+                throw new PaymentProcessingException(
+                        "Order inventory reservation has expired");
+            }
+        }
+    }
 
 
     // ==========================================
@@ -312,38 +305,34 @@ public class PaymentTransactionService {
         Payment payment = new Payment();
 
         payment.setPaymentNumber(
-                generatePaymentNumber()
-        );
+                generatePaymentNumber());
 
         payment.setOrder(order);
 
         payment.setPaymentGateway(
-                PaymentGateway.STRIPE
-        );
+                PaymentGateway.STRIPE);
 
         payment.setPaymentMethod(
-                order.getPaymentMethod()
-        );
+                order.getPaymentMethod());
 
         payment.setPaymentStatus(
-                PaymentStatus.INITIATED
-        );
+                PaymentStatus.INITIATED);
+
+        // Preserve the original order amount.
 
         payment.setAmount(
-                order.getTotalAmount()
-        );
+                order.getTotalAmount());
 
         payment.setPaidAmount(
-                BigDecimal.ZERO
-        );
+                BigDecimal.ZERO);
 
         payment.setRefundedAmount(
-                BigDecimal.ZERO
-        );
+                BigDecimal.ZERO);
+
+        // Preserve the original order currency.
 
         payment.setCurrency(
-                order.getCurrency()
-        );
+                order.getCurrency());
 
         return paymentRepository.saveAndFlush(payment);
     }
@@ -363,26 +352,21 @@ public class PaymentTransactionService {
         transaction.setPayment(payment);
 
         transaction.setTransactionNumber(
-                generateTransactionNumber()
-        );
+                generateTransactionNumber());
 
         transaction.setAttemptNumber(attemptNumber);
 
         transaction.setIdempotencyKey(
-                generateIdempotencyKey()
-        );
+                generateIdempotencyKey());
 
         transaction.setTransactionStatus(
-                PaymentTransactionStatus.INITIATED
-        );
+                PaymentTransactionStatus.INITIATED);
 
         transaction.setAmount(
-                payment.getAmount()
-        );
+                payment.getAmount());
 
         transaction.setCurrency(
-                payment.getCurrency()
-        );
+                payment.getCurrency());
 
         return paymentTransactionRepository
                 .saveAndFlush(transaction);
@@ -407,32 +391,41 @@ public class PaymentTransactionService {
                 == PaymentStatus.CANCELLED) {
 
             throw new InvalidPaymentStatusException(
-                    "Payment cannot be initiated again"
-            );
+                    "Payment cannot be initiated again");
         }
 
-        if (payment.getAmount().compareTo(
-                order.getTotalAmount()) != 0) {
+        if (payment.getPaymentGateway()
+                != PaymentGateway.STRIPE) {
 
             throw new PaymentProcessingException(
-                    "Payment amount does not match order amount"
-            );
+                    "Unsupported payment gateway");
         }
 
-        if (!payment.getCurrency().equalsIgnoreCase(
-                order.getCurrency())) {
+        if (payment.getAmount() == null
+
+                || order.getTotalAmount() == null
+
+                || payment.getAmount().compareTo(
+                        order.getTotalAmount()) != 0) {
 
             throw new PaymentProcessingException(
-                    "Payment currency does not match order currency"
-            );
+                    "Payment amount does not match order amount");
+        }
+
+        if (payment.getCurrency() == null
+
+                || !payment.getCurrency().equalsIgnoreCase(
+                        order.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Payment currency does not match order currency");
         }
 
         if (payment.getPaymentMethod()
                 != order.getPaymentMethod()) {
 
             throw new PaymentProcessingException(
-                    "Payment method does not match order"
-            );
+                    "Payment method does not match order");
         }
     }
 
@@ -449,16 +442,16 @@ public class PaymentTransactionService {
         if (orderId == null || orderId <= 0) {
 
             throw new IllegalArgumentException(
-                    "Invalid order ID"
-            );
+                    "Invalid order ID");
         }
 
         Customer customer = findCustomer(email);
 
         Order order = findOwnedOrderForUpdate(
                 orderId,
-                customer.getId()
-        );
+                customer.getId());
+
+        // Validate the existing order and gateway availability.
 
         validateOrderForPayment(order);
 
@@ -471,35 +464,48 @@ public class PaymentTransactionService {
         Optional<PaymentTransaction> existingTransaction =
                 paymentTransactionRepository
                         .findFirstByPaymentIdOrderByAttemptNumberDesc(
-                                payment.getId()
-                        );
+                                payment.getId());
 
         PaymentTransaction transaction;
 
         if (existingTransaction.isPresent()) {
 
-            transaction = existingTransaction.get();
+            // Lock the existing payment transaction.
+
+            transaction = paymentTransactionRepository
+                    .findByIdForUpdate(
+                            existingTransaction.get().getId())
+                    .orElseThrow(() ->
+                            new PaymentTransactionNotFoundException(
+                                    "Payment transaction not found"));
 
             if (transaction.getTransactionStatus()
                     == PaymentTransactionStatus.SUCCESS) {
 
                 throw new InvalidPaymentStatusException(
-                        "Payment has already succeeded"
-                );
+                        "Payment has already succeeded");
             }
 
             if (transaction.getTransactionStatus()
                     == PaymentTransactionStatus.CANCELLED) {
 
                 throw new PaymentProcessingException(
-                        "Previous payment attempt requires reconciliation"
-                );
+                        "Previous payment attempt requires reconciliation");
             }
 
         } else {
 
             transaction = createTransaction(payment, 1);
         }
+
+        // Validate original order, payment and transaction amounts.
+
+        validatePaymentSnapshots(
+                order,
+                payment,
+                transaction);
+
+        // New payment initiation requires an unexpired reservation.
 
         validateStockReservations(order, true);
 
@@ -515,8 +521,7 @@ public class PaymentTransactionService {
                 transaction.getGatewayPaymentIntentId(),
                 transaction.getAmount(),
                 transaction.getCurrency(),
-                transaction.getCreatedAt()
-        );
+                transaction.getCreatedAt());
     }
 
 
@@ -530,9 +535,7 @@ public class PaymentTransactionService {
                 .findByIdForUpdate(paymentId)
                 .orElseThrow(() ->
                         new PaymentNotFoundException(
-                                "Payment not found"
-                        )
-                );
+                                "Payment not found"));
     }
 
 
@@ -579,8 +582,7 @@ public class PaymentTransactionService {
         if (stripeStatus == null) {
 
             throw new PaymentProcessingException(
-                    "Stripe payment status is missing"
-            );
+                    "Stripe payment status is missing");
         }
 
         return switch (stripeStatus) {
@@ -608,8 +610,7 @@ public class PaymentTransactionService {
                     PaymentTransactionStatus.CANCELLED;
 
             default -> throw new PaymentProcessingException(
-                    "Unsupported Stripe payment status"
-            );
+                    "Unsupported Stripe payment status");
         };
     }
 
@@ -623,125 +624,85 @@ public class PaymentTransactionService {
             PaymentPreparation preparation,
             PaymentIntent paymentIntent) {
 
-        // 1. Validate gateway response
+        // 1. Validate gateway response.
 
         if (preparation == null
+
                 || paymentIntent == null
+
                 || paymentIntent.getId() == null) {
 
             throw new PaymentProcessingException(
-                    "Invalid payment gateway response"
-            );
+                    "Invalid payment gateway response");
         }
 
-
-        // 2. Lock order
+        // 2. Lock order.
 
         Order order = orderRepository
                 .findByIdForUpdate(preparation.orderId())
                 .orElseThrow(() ->
                         new OrderNotFoundException(
-                                "Order not found"
-                        )
-                );
+                                "Order not found"));
 
-
-        // 3. Lock payment
+        // 3. Lock payment.
 
         Payment payment = findPaymentForUpdate(
-                preparation.paymentId()
-        );
+                preparation.paymentId());
 
-
-        // 4. Lock payment transaction
+        // 4. Lock payment transaction.
 
         PaymentTransaction transaction =
                 paymentTransactionRepository
                         .findByIdForUpdate(
-                                preparation.transactionId()
-                        )
+                                preparation.transactionId())
                         .orElseThrow(() ->
                                 new PaymentTransactionNotFoundException(
-                                        "Payment transaction not found"
-                                )
-                        );
+                                        "Payment transaction not found"));
 
+        // 5. Validate internal record associations and snapshots.
 
-        // 5. Validate record associations
+        validatePaymentSnapshots(
+                order,
+                payment,
+                transaction);
+
+        // 6. Validate original payment preparation.
 
         if (!Objects.equals(
-                payment.getOrder().getId(),
-                order.getId())
+                preparation.idempotencyKey(),
+                transaction.getIdempotencyKey())
 
-                || !Objects.equals(
-                        transaction.getPayment().getId(),
-                        payment.getId())) {
+                || preparation.amount() == null
 
-            throw new PaymentProcessingException(
-                    "Invalid payment record association"
-            );
-        }
+                || preparation.amount().compareTo(
+                        transaction.getAmount()) != 0
 
+                || preparation.currency() == null
 
-        // 6. Validate existing Stripe identifier
-
-        if (transaction.getGatewayPaymentIntentId() != null
-
-                && !transaction.getGatewayPaymentIntentId()
-                        .equals(paymentIntent.getId())) {
+                || !preparation.currency().equalsIgnoreCase(
+                        transaction.getCurrency())) {
 
             throw new PaymentProcessingException(
-                    "Gateway payment identifier mismatch"
-            );
+                    "Payment preparation does not match transaction");
         }
 
-
-        // 7. Save gateway identifier
-
-     // 7. Validate gateway payment association
+        // 7. Validate Stripe payment association.
 
         validateGatewayPaymentAssociation(
                 order,
                 payment,
                 transaction,
-                paymentIntent
-        );
-
-        // Validate internal payment pricing snapshots.
-
-        if (payment.getAmount().compareTo(
-                order.getTotalAmount()) != 0
-
-                || transaction.getAmount().compareTo(
-                        payment.getAmount()) != 0) {
-
-            throw new PaymentProcessingException(
-                    "Internal payment amount mismatch"
-            );
-        }
-
-        if (!payment.getCurrency().equalsIgnoreCase(
-                order.getCurrency())
-
-                || !transaction.getCurrency().equalsIgnoreCase(
-                        payment.getCurrency())) {
-
-            throw new PaymentProcessingException(
-                    "Internal payment currency mismatch"
-            );
-        }
+                paymentIntent);
 
         // Save verified gateway identifier.
 
         transaction.setGatewayPaymentIntentId(
-                paymentIntent.getId()
-        );
-        
+                paymentIntent.getId());
+
         PaymentTransactionStatus gatewayStatus =
                 mapStripeStatus(paymentIntent.getStatus());
 
-
-        // 8. Update non-terminal transaction status
+        // 8. Update non-terminal transaction status.
 
         boolean terminalTransaction =
 
@@ -754,8 +715,7 @@ public class PaymentTransactionService {
         if (!terminalTransaction) {
 
             transaction.setGatewayStatus(
-                    paymentIntent.getStatus()
-            );
+                    paymentIntent.getStatus());
 
             if (gatewayStatus
                     != PaymentTransactionStatus.SUCCESS
@@ -764,8 +724,7 @@ public class PaymentTransactionService {
                     != PaymentTransactionStatus.CANCELLED) {
 
                 transaction.setTransactionStatus(
-                        gatewayStatus
-                );
+                        gatewayStatus);
 
                 if (gatewayStatus
                         == PaymentTransactionStatus.PROCESSING
@@ -773,41 +732,54 @@ public class PaymentTransactionService {
                         && transaction.getProcessingAt() == null) {
 
                     transaction.setProcessingAt(
-                            LocalDateTime.now()
-                    );
+                            LocalDateTime.now());
                 }
             }
         }
 
         paymentTransactionRepository.saveAndFlush(
-                transaction
-        );
+                transaction);
 
+        // 9. Retrieve original reservation expiration.
 
-        // 9. Retrieve reservation expiration
+        List<StockReservation> reservations =
+                stockReservationRepository
+                        .findByOrderIdForUpdate(order.getId());
 
         LocalDateTime reservationExpiresAt =
-                stockReservationRepository
-                        .findByOrderIdForUpdate(order.getId())
-                        .stream()
+                reservations.stream()
                         .filter(reservation ->
                                 reservation.getReservationStatus()
-                                        == ReservationStatus.RESERVED
-                        )
+                                        == ReservationStatus.RESERVED)
                         .map(StockReservation::getExpiresAt)
+                        .filter(Objects::nonNull)
                         .min(LocalDateTime::compareTo)
                         .orElse(null);
 
+        // 10. Determine whether payment can continue.
 
-        // 10. Determine whether payment can continue
+        LocalDateTime currentTime =
+                LocalDateTime.now();
 
         boolean reservationValid =
 
                 reservationExpiresAt != null
 
-                && reservationExpiresAt.isAfter(
-                        LocalDateTime.now()
-                );
+                && !reservations.isEmpty()
+
+                && reservations.stream().allMatch(reservation ->
+
+                        reservation.getReservationStatus()
+                                == ReservationStatus.RESERVED
+
+                        && reservation.getExpiresAt() != null
+
+                        && reservation.getQuantity() > 0)
+
+                && !inventoryConfigurationService
+                        .isReservationExpired(
+                                reservationExpiresAt,
+                                currentTime);
 
         boolean paymentRequired =
 
@@ -824,14 +796,16 @@ public class PaymentTransactionService {
 
                 && !terminalTransaction
 
+                && paymentConfigurationService
+                        .isPaymentGatewayEnabled()
+
                 && (gatewayStatus
                         == PaymentTransactionStatus.INITIATED
 
                     || gatewayStatus
                         == PaymentTransactionStatus.REQUIRES_ACTION);
 
-
-        // 11. Prepare response
+        // 11. Prepare response.
 
         PaymentInitiationResponse response =
                 new PaymentInitiationResponse();
@@ -839,54 +813,46 @@ public class PaymentTransactionService {
         response.setPaymentId(payment.getId());
 
         response.setPaymentNumber(
-                payment.getPaymentNumber()
-        );
+                payment.getPaymentNumber());
 
         response.setOrderId(order.getId());
 
-        response.setOrderNumber(order.getOrderNumber());
+        response.setOrderNumber(
+                order.getOrderNumber());
 
-        response.setTransactionId(transaction.getId());
+        response.setTransactionId(
+                transaction.getId());
 
         response.setTransactionNumber(
-                transaction.getTransactionNumber()
-        );
+                transaction.getTransactionNumber());
 
         response.setAttemptNumber(
-                transaction.getAttemptNumber()
-        );
+                transaction.getAttemptNumber());
 
         response.setPaymentGateway(
-                payment.getPaymentGateway()
-        );
+                payment.getPaymentGateway());
 
         response.setPaymentMethod(
-                payment.getPaymentMethod()
-        );
+                payment.getPaymentMethod());
 
         response.setPaymentStatus(
-                payment.getPaymentStatus()
-        );
+                payment.getPaymentStatus());
 
         response.setTransactionStatus(
-                transaction.getTransactionStatus()
-        );
+                transaction.getTransactionStatus());
 
         response.setOrderStatus(
-                order.getOrderStatus()
-        );
+                order.getOrderStatus());
 
         response.setAmount(payment.getAmount());
 
         response.setCurrency(payment.getCurrency());
 
         response.setGatewayPaymentIntentId(
-                transaction.getGatewayPaymentIntentId()
-        );
+                transaction.getGatewayPaymentIntentId());
 
         response.setGatewayStatus(
-                transaction.getGatewayStatus()
-        );
+                transaction.getGatewayStatus());
 
         response.setPaymentRequired(paymentRequired);
 
@@ -895,25 +861,20 @@ public class PaymentTransactionService {
                 paymentRequired
 
                 && gatewayStatus
-                        == PaymentTransactionStatus.REQUIRES_ACTION
-        );
+                        == PaymentTransactionStatus.REQUIRES_ACTION);
 
         response.setReservationExpiresAt(
-                reservationExpiresAt
-        );
+                reservationExpiresAt);
 
-
-        // 12. Return client secret only when appropriate
+        // 12. Return client secret only when appropriate.
 
         if (paymentRequired) {
 
             response.setClientSecret(
-                    paymentIntent.getClientSecret()
-            );
+                    paymentIntent.getClientSecret());
 
             response.setMessage(
-                    "Payment initiated successfully"
-            );
+                    "Payment initiated successfully");
 
         } else {
 
@@ -923,35 +884,36 @@ public class PaymentTransactionService {
                     == PaymentStatus.SUCCESS) {
 
                 response.setMessage(
-                        "Payment already completed"
-                );
+                        "Payment already completed");
 
             } else if (gatewayStatus
                     == PaymentTransactionStatus.SUCCESS) {
 
                 response.setMessage(
-                        "Payment awaiting reconciliation"
-                );
+                        "Payment awaiting reconciliation");
 
             } else if (gatewayStatus
                     == PaymentTransactionStatus.PROCESSING) {
 
                 response.setMessage(
-                        "Payment is being processed"
-                );
+                        "Payment is being processed");
 
             } else if (gatewayStatus
                     == PaymentTransactionStatus.CANCELLED) {
 
                 response.setMessage(
-                        "Gateway payment has been cancelled"
-                );
+                        "Gateway payment has been cancelled");
+
+            } else if (!paymentConfigurationService
+                    .isPaymentGatewayEnabled()) {
+
+                response.setMessage(
+                        "Payment gateway is currently unavailable");
 
             } else {
 
                 response.setMessage(
-                        "Payment is no longer available"
-                );
+                        "Payment is no longer available");
             }
         }
 
@@ -975,81 +937,29 @@ public class PaymentTransactionService {
                         paymentIntent.getStatus())) {
 
             throw new InvalidPaymentStatusException(
-                    "Gateway payment has not succeeded"
-            );
+                    "Gateway payment has not succeeded");
         }
 
-        if (!Boolean.FALSE.equals(
-                paymentIntent.getLivemode())) {
+        // Validate gateway identity, environment, amount,
+        // currency, metadata and internal snapshots.
 
-            throw new PaymentProcessingException(
-                    "Invalid gateway environment"
-            );
-        }
+        validateGatewayPaymentAssociation(
+                order,
+                payment,
+                transaction,
+                paymentIntent);
 
-        if (!Objects.equals(
-                transaction.getGatewayPaymentIntentId(),
-                paymentIntent.getId())) {
+        long expectedAmount =
+                paymentConfigurationService
+                        .convertToMinorUnits(payment.getAmount());
 
-            throw new PaymentProcessingException(
-                    "Gateway payment identifier mismatch"
-            );
-        }
-
-        long expectedAmount = payment.getAmount()
-                .movePointRight(2)
-                .longValueExact();
-
-        if (paymentIntent.getAmount() == null
-
-                || paymentIntent.getAmount() != expectedAmount
-
-                || paymentIntent.getAmountReceived() == null
+        if (paymentIntent.getAmountReceived() == null
 
                 || paymentIntent.getAmountReceived()
                         != expectedAmount) {
 
             throw new PaymentProcessingException(
-                    "Received payment amount does not match order amount"
-            );
-        }
-
-        if (!payment.getCurrency().equalsIgnoreCase(
-                paymentIntent.getCurrency())) {
-
-            throw new PaymentProcessingException(
-                    "Payment currency mismatch"
-            );
-        }
-
-        if (payment.getAmount().compareTo(
-                order.getTotalAmount()) != 0
-
-                || transaction.getAmount().compareTo(
-                        payment.getAmount()) != 0) {
-
-            throw new PaymentProcessingException(
-                    "Internal payment amount mismatch"
-            );
-        }
-
-        Map<String, String> metadata =
-                paymentIntent.getMetadata();
-
-        if (metadata == null
-
-                || !order.getId().toString().equals(
-                        metadata.get("orderId"))
-
-                || !payment.getId().toString().equals(
-                        metadata.get("paymentId"))
-
-                || !transaction.getId().toString().equals(
-                        metadata.get("transactionId"))) {
-
-            throw new PaymentProcessingException(
-                    "Gateway payment metadata mismatch"
-            );
+                    "Received payment amount does not match order amount");
         }
     }
 
@@ -1065,62 +975,44 @@ public class PaymentTransactionService {
             Long transactionId,
             PaymentIntent paymentIntent) {
 
-        // 1. Lock order
+        // 1. Lock order.
 
         Order order = orderRepository
                 .findByIdForUpdate(orderId)
                 .orElseThrow(() ->
                         new OrderNotFoundException(
-                                "Order not found"
-                        )
-                );
+                                "Order not found"));
 
-
-        // 2. Lock payment
+        // 2. Lock payment.
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
 
-
-        // 3. Lock payment transaction
+        // 3. Lock payment transaction.
 
         PaymentTransaction transaction =
                 paymentTransactionRepository
                         .findByIdForUpdate(transactionId)
                         .orElseThrow(() ->
                                 new PaymentTransactionNotFoundException(
-                                        "Payment transaction not found"
-                                )
-                        );
+                                        "Payment transaction not found"));
 
+        // 4. Validate internal payment snapshots.
 
-        // 4. Validate record associations
+        validatePaymentSnapshots(
+                order,
+                payment,
+                transaction);
 
-        if (!Objects.equals(
-                payment.getOrder().getId(),
-                order.getId())
-
-                || !Objects.equals(
-                        transaction.getPayment().getId(),
-                        payment.getId())) {
-
-            throw new PaymentProcessingException(
-                    "Invalid payment record association"
-            );
-        }
-
-
-        // 5. Validate successful gateway payment
+        // 5. Validate successful gateway payment.
 
         validateSuccessfulPayment(
                 order,
                 payment,
                 transaction,
-                paymentIntent
-        );
+                paymentIntent);
 
-
-        // 6. Prevent duplicate success processing
+        // 6. Prevent duplicate success processing.
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.SUCCESS) {
@@ -1135,12 +1027,10 @@ public class PaymentTransactionService {
             }
 
             throw new PaymentProcessingException(
-                    "Inconsistent payment state"
-            );
+                    "Inconsistent payment state");
         }
 
-
-        // 7. Prevent duplicate successful attempts
+        // 7. Prevent duplicate successful attempts.
 
         if (payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
@@ -1149,19 +1039,23 @@ public class PaymentTransactionService {
                 == PaymentStatus.REFUNDED) {
 
             throw new PaymentProcessingException(
-                    "Another payment attempt has already succeeded"
-            );
+                    "Another payment attempt has already succeeded");
         }
 
+        if (transaction.getTransactionStatus()
+                == PaymentTransactionStatus.CANCELLED) {
 
-        // 8. Validate order eligibility
+            throw new PaymentProcessingException(
+                    "Cancelled transaction requires manual reconciliation");
+        }
+
+        // 8. Validate order eligibility.
 
         if (order.getOrderStatus()
                 != OrderStatus.PENDING_PAYMENT) {
 
             throw new InvalidPaymentStatusException(
-                    "Successful payment requires manual reconciliation"
-            );
+                    "Successful payment requires manual reconciliation");
         }
 
         if (payment.getPaymentStatus()
@@ -1171,34 +1065,38 @@ public class PaymentTransactionService {
                 != PaymentStatus.FAILED) {
 
             throw new InvalidPaymentStatusException(
-                    "Payment status requires reconciliation"
-            );
+                    "Payment status requires reconciliation");
         }
+
+        // A verified successful payment may confirm stock
+        // that is still reserved, even after its deadline.
+        // Released inventory cannot be confirmed.
 
         validateStockReservations(order, false);
 
         LocalDateTime currentTime =
                 LocalDateTime.now();
 
+        // Bind verified gateway identifier.
+        // Supports webhook arrival before initiation completion.
 
-        // 9. Confirm order and inventory
+        transaction.setGatewayPaymentIntentId(
+                paymentIntent.getId());
+
+        // 9. Confirm order, inventory and reserved coupon.
 
         orderService.confirmOrderAfterPayment(orderId);
 
-
-        // 10. Update payment transaction
+        // 10. Update payment transaction.
 
         transaction.setTransactionStatus(
-                PaymentTransactionStatus.SUCCESS
-        );
+                PaymentTransactionStatus.SUCCESS);
 
         transaction.setGatewayStatus(
-                paymentIntent.getStatus()
-        );
+                paymentIntent.getStatus());
 
         transaction.setGatewayChargeId(
-                paymentIntent.getLatestCharge()
-        );
+                paymentIntent.getLatestCharge());
 
         transaction.setSucceededAt(currentTime);
 
@@ -1209,19 +1107,15 @@ public class PaymentTransactionService {
         transaction.setFailedAt(null);
 
         paymentTransactionRepository.saveAndFlush(
-                transaction
-        );
+                transaction);
 
-
-        // 11. Update payment record
+        // 11. Update payment record.
 
         payment.setPaymentStatus(
-                PaymentStatus.SUCCESS
-        );
+                PaymentStatus.SUCCESS);
 
         payment.setPaidAmount(
-                payment.getAmount()
-        );
+                payment.getAmount());
 
         payment.setPaidAt(currentTime);
 
@@ -1231,13 +1125,11 @@ public class PaymentTransactionService {
 
         paymentRepository.saveAndFlush(payment);
 
-
-        // 12. Publish payment success notification
+        // 12. Publish payment success notification.
 
         paymentNotificationPublisher.publishPaymentSuccess(
                 payment,
-                transaction
-        );
+                transaction);
     }
 
 
@@ -1252,33 +1144,30 @@ public class PaymentTransactionService {
             PaymentIntent paymentIntent) {
 
         if (paymentIntent == null
-                || paymentIntent.getId() == null) {
+
+                || paymentIntent.getId() == null
+
+                || paymentIntent.getId().isBlank()) {
 
             throw new PaymentProcessingException(
-                    "Invalid gateway payment response"
-            );
+                    "Invalid gateway payment response");
         }
+
+        // Only Stripe test-mode payments are currently supported.
 
         if (!Boolean.FALSE.equals(
                 paymentIntent.getLivemode())) {
 
             throw new PaymentProcessingException(
-                    "Invalid gateway environment"
-            );
+                    "Invalid gateway environment");
         }
 
-        if (!Objects.equals(
-                payment.getOrder().getId(),
-                order.getId())
+        validatePaymentSnapshots(
+                order,
+                payment,
+                transaction);
 
-                || !Objects.equals(
-                        transaction.getPayment().getId(),
-                        payment.getId())) {
-
-            throw new PaymentProcessingException(
-                    "Invalid payment record association"
-            );
-        }
+        // Validate previously stored gateway identifier.
 
         if (transaction.getGatewayPaymentIntentId() != null
 
@@ -1286,30 +1175,32 @@ public class PaymentTransactionService {
                         .equals(paymentIntent.getId())) {
 
             throw new PaymentProcessingException(
-                    "Gateway payment identifier mismatch"
-            );
+                    "Gateway payment identifier mismatch");
         }
 
-        long expectedAmount = payment.getAmount()
-                .movePointRight(2)
-                .longValueExact();
+        // Convert the original payment amount to minor units.
+        // Do not apply current configurable checkout limits.
+
+        long expectedAmount =
+                paymentConfigurationService
+                        .convertToMinorUnits(payment.getAmount());
 
         if (paymentIntent.getAmount() == null
 
                 || paymentIntent.getAmount() != expectedAmount) {
 
             throw new PaymentProcessingException(
-                    "Gateway payment amount mismatch"
-            );
+                    "Gateway payment amount mismatch");
         }
 
         if (!payment.getCurrency().equalsIgnoreCase(
                 paymentIntent.getCurrency())) {
 
             throw new PaymentProcessingException(
-                    "Gateway payment currency mismatch"
-            );
+                    "Gateway payment currency mismatch");
         }
+
+        // Validate Stripe metadata against internal records.
 
         Map<String, String> metadata =
                 paymentIntent.getMetadata();
@@ -1326,8 +1217,7 @@ public class PaymentTransactionService {
                         metadata.get("transactionId"))) {
 
             throw new PaymentProcessingException(
-                    "Gateway payment metadata mismatch"
-            );
+                    "Gateway payment metadata mismatch");
         }
     }
 
@@ -1343,46 +1233,37 @@ public class PaymentTransactionService {
             Long transactionId,
             PaymentIntent paymentIntent) {
 
-        // 1. Lock order
+        // 1. Lock order.
 
         Order order = orderRepository
                 .findByIdForUpdate(orderId)
                 .orElseThrow(() ->
                         new OrderNotFoundException(
-                                "Order not found"
-                        )
-                );
+                                "Order not found"));
 
-
-        // 2. Lock payment
+        // 2. Lock payment.
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
 
-
-        // 3. Lock payment transaction
+        // 3. Lock payment transaction.
 
         PaymentTransaction transaction =
                 paymentTransactionRepository
                         .findByIdForUpdate(transactionId)
                         .orElseThrow(() ->
                                 new PaymentTransactionNotFoundException(
-                                        "Payment transaction not found"
-                                )
-                        );
+                                        "Payment transaction not found"));
 
-
-        // 4. Validate gateway association
+        // 4. Validate gateway association.
 
         validateGatewayPaymentAssociation(
                 order,
                 payment,
                 transaction,
-                paymentIntent
-        );
+                paymentIntent);
 
-
-        // 5. Prevent overwriting completed payments
+        // 5. Prevent overwriting completed payments.
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.SUCCESS
@@ -1402,8 +1283,7 @@ public class PaymentTransactionService {
             return;
         }
 
-
-        // 6. Validate current gateway status
+        // 6. Validate current gateway status.
 
         if (!"requires_payment_method".equals(
                 paymentIntent.getStatus())
@@ -1422,66 +1302,55 @@ public class PaymentTransactionService {
         LocalDateTime currentTime =
                 LocalDateTime.now();
 
-
-        // 7. Update payment transaction
+        // 7. Update payment transaction.
 
         transaction.setGatewayPaymentIntentId(
-                paymentIntent.getId()
-        );
+                paymentIntent.getId());
 
         transaction.setGatewayStatus(
-                paymentIntent.getStatus()
-        );
+                paymentIntent.getStatus());
 
         transaction.setTransactionStatus(
-                PaymentTransactionStatus.FAILED
-        );
+                PaymentTransactionStatus.FAILED);
 
         transaction.setFailedAt(currentTime);
 
         transaction.setFailureReason(
-                "Payment attempt failed"
-        );
+                "Payment attempt failed");
 
         transaction.setFailureCode(
-                "PAYMENT_FAILED"
-        );
+                "PAYMENT_FAILED");
 
         paymentTransactionRepository.saveAndFlush(
-                transaction
-        );
+                transaction);
 
-
-        // 8. Update payment record
+        // 8. Update payment record.
 
         payment.setPaymentStatus(
-                PaymentStatus.FAILED
-        );
+                PaymentStatus.FAILED);
 
         payment.setFailedAt(currentTime);
 
         payment.setFailureReason(
-                "Payment attempt failed. Please retry."
-        );
+                "Payment attempt failed. Please retry.");
 
         paymentRepository.saveAndFlush(payment);
 
-
-        // 9. Update order payment status
+        // 9. Update order payment status.
 
         order.setPaymentStatus(
-                PaymentStatus.FAILED
-        );
+                PaymentStatus.FAILED);
 
         orderRepository.saveAndFlush(order);
 
+        // Inventory and coupon reservations remain active.
+        // Their original expiration timestamps remain unchanged.
 
-        // 10. Publish payment failure notification
+        // 10. Publish payment failure notification.
 
         paymentNotificationPublisher.publishPaymentFailure(
                 payment,
-                transaction
-        );
+                transaction);
     }
 
 
@@ -1496,57 +1365,46 @@ public class PaymentTransactionService {
             Long transactionId,
             PaymentIntent paymentIntent) {
 
-        // 1. Lock order
+        // 1. Lock order.
 
         Order order = orderRepository
                 .findByIdForUpdate(orderId)
                 .orElseThrow(() ->
                         new OrderNotFoundException(
-                                "Order not found"
-                        )
-                );
+                                "Order not found"));
 
-
-        // 2. Lock payment
+        // 2. Lock payment.
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
 
-
-        // 3. Lock payment transaction
+        // 3. Lock payment transaction.
 
         PaymentTransaction transaction =
                 paymentTransactionRepository
                         .findByIdForUpdate(transactionId)
                         .orElseThrow(() ->
                                 new PaymentTransactionNotFoundException(
-                                        "Payment transaction not found"
-                                )
-                        );
+                                        "Payment transaction not found"));
 
-
-        // 4. Validate gateway association
+        // 4. Validate gateway association.
 
         validateGatewayPaymentAssociation(
                 order,
                 payment,
                 transaction,
-                paymentIntent
-        );
+                paymentIntent);
 
-
-        // 5. Validate gateway cancellation
+        // 5. Validate gateway cancellation.
 
         if (!"canceled".equals(
                 paymentIntent.getStatus())) {
 
             throw new InvalidPaymentStatusException(
-                    "Gateway payment has not been cancelled"
-            );
+                    "Gateway payment has not been cancelled");
         }
 
-
-        // 6. Prevent overwriting successful payments
+        // 6. Prevent overwriting successful payments.
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.SUCCESS
@@ -1558,12 +1416,10 @@ public class PaymentTransactionService {
                 == PaymentStatus.REFUNDED) {
 
             throw new PaymentProcessingException(
-                    "Successful payment requires reconciliation"
-            );
+                    "Successful payment requires reconciliation");
         }
 
-
-        // 7. Prevent duplicate cancellation
+        // 7. Prevent duplicate cancellation.
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.CANCELLED
@@ -1573,8 +1429,7 @@ public class PaymentTransactionService {
 
             orderService.cancelOrderAfterPaymentCancellation(
                     orderId,
-                    "Order cancelled after gateway payment cancellation"
-            );
+                    "Order cancelled after gateway payment cancellation");
 
             return;
         }
@@ -1582,61 +1437,49 @@ public class PaymentTransactionService {
         LocalDateTime currentTime =
                 LocalDateTime.now();
 
-
-        // 8. Update payment transaction
+        // 8. Update payment transaction.
 
         transaction.setGatewayPaymentIntentId(
-                paymentIntent.getId()
-        );
+                paymentIntent.getId());
 
         transaction.setGatewayStatus(
-                paymentIntent.getStatus()
-        );
+                paymentIntent.getStatus());
 
         transaction.setTransactionStatus(
-                PaymentTransactionStatus.CANCELLED
-        );
+                PaymentTransactionStatus.CANCELLED);
 
         transaction.setCancelledAt(currentTime);
 
         transaction.setFailureReason(
-                "Gateway payment was cancelled"
-        );
+                "Gateway payment was cancelled");
 
         paymentTransactionRepository.saveAndFlush(
-                transaction
-        );
+                transaction);
 
-
-        // 9. Update payment record
+        // 9. Update payment record.
 
         payment.setPaymentStatus(
-                PaymentStatus.CANCELLED
-        );
+                PaymentStatus.CANCELLED);
 
         payment.setCancelledAt(currentTime);
 
         payment.setFailureReason(
-                "Payment was cancelled"
-        );
+                "Payment was cancelled");
 
         paymentRepository.saveAndFlush(payment);
 
-
-        // 10. Cancel order and release reservations
+        // 10. Cancel order and release reservations.
+        // Current checkout settings must not prevent cancellation.
 
         orderService.cancelOrderAfterPaymentCancellation(
                 orderId,
-                "Order cancelled after gateway payment cancellation"
-        );
+                "Order cancelled after gateway payment cancellation");
 
-
-        // 11. Publish payment cancellation notification
+        // 11. Publish payment cancellation notification.
 
         paymentNotificationPublisher.publishPaymentCancellation(
                 payment,
-                transaction
-        );
+                transaction);
     }
 
 
@@ -1648,50 +1491,40 @@ public class PaymentTransactionService {
     public PaymentCancellationData preparePaymentCancellation(
             Long orderId) {
 
-        // 1. Validate order ID
+        // 1. Validate order ID.
 
         if (orderId == null || orderId <= 0) {
 
             throw new IllegalArgumentException(
-                    "Invalid order ID"
-            );
+                    "Invalid order ID");
         }
 
-
-        // 2. Lock order
+        // 2. Lock order.
 
         Order order = orderRepository
                 .findByIdForUpdate(orderId)
                 .orElseThrow(() ->
                         new OrderNotFoundException(
-                                "Order not found"
-                        )
-                );
+                                "Order not found"));
 
-
-        // 3. Validate order status
+        // 3. Validate order status.
 
         if (order.getOrderStatus()
                 != OrderStatus.PENDING_PAYMENT) {
 
             throw new InvalidPaymentStatusException(
-                    "Order is not awaiting payment"
-            );
+                    "Order is not awaiting payment");
         }
 
-
-        // 4. Lock payment
+        // 4. Lock payment.
 
         Payment payment = paymentRepository
                 .findByOrderIdForUpdate(orderId)
                 .orElseThrow(() ->
                         new PaymentNotFoundException(
-                                "Payment not found"
-                        )
-                );
+                                "Payment not found"));
 
-
-        // 5. Prevent cancellation of successful payments
+        // 5. Prevent cancellation of successful payments.
 
         if (payment.getPaymentStatus()
                 == PaymentStatus.SUCCESS
@@ -1700,40 +1533,37 @@ public class PaymentTransactionService {
                 == PaymentStatus.REFUNDED) {
 
             throw new InvalidPaymentStatusException(
-                    "Successful payments require refund processing"
-            );
+                    "Successful payments require refund processing");
         }
 
-
-        // 6. Retrieve latest payment transaction
+        // 6. Retrieve latest payment transaction.
 
         PaymentTransaction latestTransaction =
                 paymentTransactionRepository
                         .findFirstByPaymentIdOrderByAttemptNumberDesc(
-                                payment.getId()
-                        )
+                                payment.getId())
                         .orElseThrow(() ->
                                 new PaymentTransactionNotFoundException(
-                                        "Payment transaction not found"
-                                )
-                        );
+                                        "Payment transaction not found"));
 
-
-        // 7. Lock payment transaction
+        // 7. Lock payment transaction.
 
         PaymentTransaction transaction =
                 paymentTransactionRepository
                         .findByIdForUpdate(
-                                latestTransaction.getId()
-                        )
+                                latestTransaction.getId())
                         .orElseThrow(() ->
                                 new PaymentTransactionNotFoundException(
-                                        "Payment transaction not found"
-                                )
-                        );
+                                        "Payment transaction not found"));
 
+        // Validate original payment snapshots.
 
-        // 8. Validate gateway identifier
+        validatePaymentSnapshots(
+                order,
+                payment,
+                transaction);
+
+        // 8. Validate gateway identifier.
 
         if (transaction.getGatewayPaymentIntentId() == null
 
@@ -1741,23 +1571,19 @@ public class PaymentTransactionService {
                         .isBlank()) {
 
             throw new PaymentProcessingException(
-                    "Unresolved payment requires gateway reconciliation"
-            );
+                    "Unresolved payment requires gateway reconciliation");
         }
 
-
-        // 9. Prevent cancellation of successful transaction
+        // 9. Prevent cancellation of successful transaction.
 
         if (transaction.getTransactionStatus()
                 == PaymentTransactionStatus.SUCCESS) {
 
             throw new InvalidPaymentStatusException(
-                    "Successful transaction cannot be cancelled"
-            );
+                    "Successful transaction cannot be cancelled");
         }
 
-
-        // 10. Return cancellation information
+        // 10. Return cancellation information.
 
         return new PaymentCancellationData(
 
@@ -1769,8 +1595,7 @@ public class PaymentTransactionService {
 
                 transaction.getGatewayPaymentIntentId(),
 
-                "cancel-" + transaction.getIdempotencyKey()
-        );
+                "cancel-" + transaction.getIdempotencyKey());
     }
 
 
@@ -1786,9 +1611,11 @@ public class PaymentTransactionService {
         if (page < 0 || batchSize <= 0 || batchSize > 100) {
 
             throw new IllegalArgumentException(
-                    "Invalid reconciliation pagination"
-            );
+                    "Invalid reconciliation pagination");
         }
+
+        // Query original reservation expiration timestamps.
+        // Current reservation duration settings do not affect them.
 
         return stockReservationRepository
                 .findExpiredOrderIdsWithPayments(
@@ -1809,8 +1636,116 @@ public class PaymentTransactionService {
 
                         ),
 
-                        PageRequest.of(page, batchSize)
-                );
+                        PageRequest.of(page, batchSize));
     }
 
+
+    // ==========================================
+    // 24. VALIDATE PAYMENT SNAPSHOTS
+    // ==========================================
+
+    private void validatePaymentSnapshots(
+            Order order,
+            Payment payment,
+            PaymentTransaction transaction) {
+
+        // Validate required records.
+
+        if (order == null
+
+                || payment == null
+
+                || transaction == null) {
+
+            throw new PaymentProcessingException(
+                    "Payment records are incomplete");
+        }
+
+        // Validate record associations.
+
+        if (payment.getOrder() == null
+
+                || transaction.getPayment() == null
+
+                || !Objects.equals(
+                        payment.getOrder().getId(),
+                        order.getId())
+
+                || !Objects.equals(
+                        transaction.getPayment().getId(),
+                        payment.getId())) {
+
+            throw new PaymentProcessingException(
+                    "Invalid payment record association");
+        }
+
+        // Validate payment gateway.
+
+        if (payment.getPaymentGateway()
+                != PaymentGateway.STRIPE) {
+
+            throw new PaymentProcessingException(
+                    "Unsupported payment gateway");
+        }
+
+        // Validate original order amount.
+
+        if (order.getTotalAmount() == null
+
+                || payment.getAmount() == null
+
+                || transaction.getAmount() == null) {
+
+            throw new PaymentProcessingException(
+                    "Payment amount is missing");
+        }
+
+        if (order.getTotalAmount().signum() <= 0
+
+                || payment.getAmount().compareTo(
+                        order.getTotalAmount()) != 0
+
+                || transaction.getAmount().compareTo(
+                        payment.getAmount()) != 0) {
+
+            throw new PaymentProcessingException(
+                    "Internal payment amount mismatch");
+        }
+
+        // Validate original order currency.
+
+        if (order.getCurrency() == null
+
+                || payment.getCurrency() == null
+
+                || transaction.getCurrency() == null
+
+                || !payment.getCurrency().equalsIgnoreCase(
+                        order.getCurrency())
+
+                || !transaction.getCurrency().equalsIgnoreCase(
+                        payment.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Internal payment currency mismatch");
+        }
+
+        // Validate supported currency.
+
+        if (!"USD".equalsIgnoreCase(
+                payment.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Unsupported payment currency");
+        }
+
+        // Validate original payment method.
+
+        if (payment.getPaymentMethod()
+                != order.getPaymentMethod()) {
+
+            throw new PaymentProcessingException(
+                    "Internal payment method mismatch");
+        }
+    }
 }

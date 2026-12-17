@@ -8,13 +8,12 @@ import java.util.Objects;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
-
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.CouponUsageResponse;
 import com.ecommerce.dto.PageResponse;
 
@@ -38,6 +37,10 @@ import com.ecommerce.util.CouponUsagePagination;
 @Service
 public class CouponUsageService {
 
+    // ==========================================
+    // CONSTANTS
+    // ==========================================
+
     private static final BigDecimal MINIMUM_PAYMENT_AMOUNT =
             new BigDecimal("0.50");
 
@@ -46,6 +49,11 @@ public class CouponUsageService {
                     CouponUsageStatus.RESERVED,
                     CouponUsageStatus.REDEEMED
             );
+
+
+    // ==========================================
+    // DEPENDENCIES
+    // ==========================================
 
     private final CouponRepository couponRepository;
 
@@ -57,6 +65,9 @@ public class CouponUsageService {
 
     private final CouponService couponService;
 
+    private final ApplicationSettingService
+            applicationSettingService;
+
 
     // ==========================================
     // 1. CONSTRUCTOR
@@ -67,7 +78,8 @@ public class CouponUsageService {
             CouponUsageRepository couponUsageRepository,
             CustomerRepository customerRepository,
             OrderRepository orderRepository,
-            CouponService couponService) {
+            CouponService couponService,
+            ApplicationSettingService applicationSettingService) {
 
         this.couponRepository = couponRepository;
 
@@ -78,6 +90,9 @@ public class CouponUsageService {
         this.orderRepository = orderRepository;
 
         this.couponService = couponService;
+
+        this.applicationSettingService =
+                applicationSettingService;
     }
 
 
@@ -146,7 +161,9 @@ public class CouponUsageService {
                 .toLowerCase(Locale.ROOT);
 
         Customer customer = customerRepository
+
                 .findByEmail(normalizedEmail)
+
                 .orElseThrow(() ->
                         new InvalidCredentialsException(
                                 "Customer not found"
@@ -172,7 +189,9 @@ public class CouponUsageService {
             String couponCode) {
 
         return couponRepository
+
                 .findByCodeForUpdate(couponCode)
+
                 .orElseThrow(() ->
                         new CouponNotFoundException(
                                 "Coupon not found"
@@ -190,7 +209,9 @@ public class CouponUsageService {
             Long couponId) {
 
         return couponRepository
+
                 .findByIdForUpdate(couponId)
+
                 .orElseThrow(() ->
                         new CouponNotFoundException(
                                 "Coupon not found"
@@ -208,12 +229,18 @@ public class CouponUsageService {
 
         LocalDateTime now = LocalDateTime.now();
 
+
+        // Reject deleted coupons.
+
         if (coupon.isDeleted()) {
 
             throw new CouponNotFoundException(
                     "Coupon not found"
             );
         }
+
+
+        // Reject inactive coupons.
 
         if (!coupon.isActive()) {
 
@@ -222,12 +249,18 @@ public class CouponUsageService {
             );
         }
 
+
+        // Reject coupons that have not started.
+
         if (now.isBefore(coupon.getStartDate())) {
 
             throw new CouponNotAvailableException(
                     "Coupon is not yet available"
             );
         }
+
+
+        // Reject expired coupons.
 
         if (!now.isBefore(coupon.getEndDate())) {
 
@@ -272,6 +305,9 @@ public class CouponUsageService {
             Coupon coupon,
             Long customerId) {
 
+
+        // No usage restrictions.
+
         if (coupon.getUsageLimit() == null
                 && coupon.getPerCustomerLimit() == null) {
 
@@ -280,9 +316,15 @@ public class CouponUsageService {
 
         List<CouponUsage> countedUsages;
 
+
+        // ======================================
+        // VALIDATE OVERALL USAGE LIMIT
+        // ======================================
+
         if (coupon.getUsageLimit() != null) {
 
             countedUsages = couponUsageRepository
+
                     .findCountedUsagesForUpdate(
                             coupon.getId(),
                             COUNTED_STATUSES
@@ -299,6 +341,7 @@ public class CouponUsageService {
         } else {
 
             countedUsages = couponUsageRepository
+
                     .findCustomerCountedUsagesForUpdate(
                             coupon.getId(),
                             customerId,
@@ -306,16 +349,25 @@ public class CouponUsageService {
                     );
         }
 
+
+        // ======================================
+        // VALIDATE PER-CUSTOMER USAGE LIMIT
+        // ======================================
+
         if (coupon.getPerCustomerLimit() != null) {
 
             long customerUsages = countedUsages
+
                     .stream()
+
                     .filter(usage ->
+
                             Objects.equals(
                                     usage.getCustomer().getId(),
                                     customerId
                             )
                     )
+
                     .count();
 
             if (customerUsages
@@ -338,6 +390,9 @@ public class CouponUsageService {
             BigDecimal subtotal,
             BigDecimal discountAmount) {
 
+
+        // Validate calculated discount.
+
         if (discountAmount == null
                 || discountAmount.signum() <= 0) {
 
@@ -346,6 +401,9 @@ public class CouponUsageService {
             );
         }
 
+
+        // Prevent discount exceeding subtotal.
+
         if (discountAmount.compareTo(subtotal) > 0) {
 
             throw new InvalidCouponException(
@@ -353,8 +411,18 @@ public class CouponUsageService {
             );
         }
 
+
+        // Calculate discounted merchandise subtotal.
+
         BigDecimal discountedSubtotal =
                 subtotal.subtract(discountAmount);
+
+
+        // Preserve the existing minimum discounted
+        // merchandise subtotal restriction.
+        //
+        // Configurable final order amount limits
+        // will be enforced by OrderService.
 
         if (discountedSubtotal.compareTo(
                 MINIMUM_PAYMENT_AMOUNT) < 0) {
@@ -380,11 +448,71 @@ public class CouponUsageService {
 
             BigDecimal subtotal) {
 
+
+        // Coupon is optional.
+
         if (couponCode == null
                 || couponCode.isBlank()) {
 
             return null;
         }
+
+
+        // Retrieve current application configuration.
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
+        // Delegate to configuration-aware method.
+
+        return prepareCouponForCheckout(
+                couponCode,
+                customerId,
+                subtotal,
+                settings
+        );
+    }
+
+
+    // ==========================================
+    // 11.1 PREPARE COUPON FOR CHECKOUT
+    // WITH EXISTING CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public CouponPreparation prepareCouponForCheckout(
+
+            String couponCode,
+
+            Long customerId,
+
+            BigDecimal subtotal,
+
+            ApplicationSettingSnapshot settings) {
+
+
+        // ======================================
+        // OPTIONAL COUPON
+        // ======================================
+
+        if (couponCode == null
+                || couponCode.isBlank()) {
+
+            return null;
+        }
+
+
+        // ======================================
+        // GLOBAL COUPON CONFIGURATION
+        // ======================================
+
+        couponService.validateCouponEnabled(settings);
+
+
+        // ======================================
+        // VALIDATE CUSTOMER
+        // ======================================
 
         if (customerId == null || customerId <= 0) {
 
@@ -393,23 +521,53 @@ public class CouponUsageService {
             );
         }
 
+
+        // ======================================
+        // NORMALIZE COUPON CODE
+        // ======================================
+
         String normalizedCode =
                 normalizeCode(couponCode);
+
+
+        // ======================================
+        // RETRIEVE COUPON WITH WRITE LOCK
+        // ======================================
 
         Coupon coupon =
                 findCouponForUpdate(normalizedCode);
 
+
+        // ======================================
+        // VALIDATE COUPON AVAILABILITY
+        // ======================================
+
         validateCouponAvailability(coupon);
+
+
+        // ======================================
+        // VALIDATE MINIMUM ORDER AMOUNT
+        // ======================================
 
         validateMinimumOrderAmount(
                 coupon,
                 subtotal
         );
 
+
+        // ======================================
+        // VALIDATE USAGE LIMITS
+        // ======================================
+
         validateUsageLimits(
                 coupon,
                 customerId
         );
+
+
+        // ======================================
+        // CALCULATE COUPON DISCOUNT
+        // ======================================
 
         BigDecimal discountAmount =
                 couponService.calculateDiscount(
@@ -417,10 +575,20 @@ public class CouponUsageService {
                         subtotal
                 );
 
+
+        // ======================================
+        // VALIDATE DISCOUNT AMOUNT
+        // ======================================
+
         validateDiscountAmount(
                 subtotal,
                 discountAmount
         );
+
+
+        // ======================================
+        // RETURN COUPON PREPARATION
+        // ======================================
 
         return new CouponPreparation(
 
@@ -441,90 +609,106 @@ public class CouponUsageService {
     // 12. VALIDATE ORDER FOR RESERVATION
     // ==========================================
 
- // ==========================================
- // 12. VALIDATE ORDER FOR RESERVATION
- // ==========================================
+    private void validateOrderForReservation(
+            Order order,
+            CouponPreparation preparation) {
 
- private void validateOrderForReservation(
-         Order order,
-         CouponPreparation preparation) {
 
-     if (order == null || order.getId() == null) {
+        // Validate persisted order.
 
-         throw new InvalidCouponException(
-                 "Persisted order is required"
-         );
-     }
+        if (order == null || order.getId() == null) {
 
-     if (order.getOrderStatus()
-             != OrderStatus.PENDING_PAYMENT) {
+            throw new InvalidCouponException(
+                    "Persisted order is required"
+            );
+        }
 
-         throw new InvalidCouponUsageStatusException(
-                 "Coupon can only be reserved "
-                 + "for a pending-payment order"
-         );
-     }
 
-     if (!Objects.equals(
-             order.getCustomer().getId(),
-             preparation.customerId())) {
+        // Coupon can only be reserved for
+        // a pending-payment order.
 
-         throw new InvalidCouponException(
-                 "Coupon customer does not match "
-                 + "the order customer"
-         );
-     }
+        if (order.getOrderStatus()
+                != OrderStatus.PENDING_PAYMENT) {
 
-     // Validate coupon code consistency.
+            throw new InvalidCouponUsageStatusException(
+                    "Coupon can only be reserved "
+                    + "for a pending-payment order"
+            );
+        }
 
-     if (!Objects.equals(
-             order.getCouponCode(),
-             preparation.couponCode())) {
 
-         throw new InvalidCouponException(
-                 "Coupon code does not match "
-                 + "the order coupon code"
-         );
-     }
+        // Validate customer association.
 
-     // Subtotal already includes product discounts.
+        if (!Objects.equals(
+                order.getCustomer().getId(),
+                preparation.customerId())) {
 
-     if (order.getSubtotal().compareTo(
-             preparation.subtotal()) != 0) {
+            throw new InvalidCouponException(
+                    "Coupon customer does not match "
+                    + "the order customer"
+            );
+        }
 
-         throw new InvalidCouponException(
-                 "Coupon subtotal does not match "
-                 + "the order subtotal"
-         );
-     }
 
-     // Discount amount represents coupon discount only.
+        // Validate coupon code consistency.
 
-     if (order.getDiscountAmount().compareTo(
-             preparation.discountAmount()) != 0) {
+        if (!Objects.equals(
+                order.getCouponCode(),
+                preparation.couponCode())) {
 
-         throw new InvalidCouponException(
-                 "Coupon discount does not match "
-                 + "the order discount"
-         );
-     }
+            throw new InvalidCouponException(
+                    "Coupon code does not match "
+                    + "the order coupon code"
+            );
+        }
 
-     if (!"USD".equals(order.getCurrency())) {
 
-         throw new InvalidCouponException(
-                 "Unsupported coupon currency"
-         );
-     }
+        // Subtotal already includes product discounts.
 
-     if (order.getTotalAmount().compareTo(
-             MINIMUM_PAYMENT_AMOUNT) < 0) {
+        if (order.getSubtotal().compareTo(
+                preparation.subtotal()) != 0) {
 
-         throw new InvalidCouponException(
-                 "Order total is below "
-                 + "the minimum payment amount"
-         );
-     }
- }
+            throw new InvalidCouponException(
+                    "Coupon subtotal does not match "
+                    + "the order subtotal"
+            );
+        }
+
+
+        // Discount amount represents coupon discount only.
+
+        if (order.getDiscountAmount().compareTo(
+                preparation.discountAmount()) != 0) {
+
+            throw new InvalidCouponException(
+                    "Coupon discount does not match "
+                    + "the order discount"
+            );
+        }
+
+
+        // Preserve supported payment currency.
+
+        if (!"USD".equals(order.getCurrency())) {
+
+            throw new InvalidCouponException(
+                    "Unsupported coupon currency"
+            );
+        }
+
+
+        // Validate technical minimum payment amount.
+
+        if (order.getTotalAmount().compareTo(
+                MINIMUM_PAYMENT_AMOUNT) < 0) {
+
+            throw new InvalidCouponException(
+                    "Order total is below "
+                    + "the minimum payment amount"
+            );
+        }
+    }
+
 
     // ==========================================
     // 13. RESERVE COUPON FOR ORDER
@@ -537,25 +721,93 @@ public class CouponUsageService {
 
             CouponPreparation preparation) {
 
+
+        // No reservation required without a coupon.
+
         if (preparation == null) {
 
             return;
         }
+
+
+        // Retrieve application configuration.
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
+        // Delegate to configuration-aware method.
+
+        reserveCoupon(
+                order,
+                preparation,
+                settings
+        );
+    }
+
+
+    // ==========================================
+    // 13.1 RESERVE COUPON FOR ORDER
+    // WITH EXISTING CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reserveCoupon(
+
+            Order order,
+
+            CouponPreparation preparation,
+
+            ApplicationSettingSnapshot settings) {
+
+
+        // ======================================
+        // OPTIONAL COUPON
+        // ======================================
+
+        if (preparation == null) {
+
+            return;
+        }
+
+
+        // ======================================
+        // VALIDATE ORDER CONSISTENCY
+        // ======================================
 
         validateOrderForReservation(
                 order,
                 preparation
         );
 
+
+        // ======================================
+        // LOCK COUPON
+        // ======================================
+
         Coupon coupon =
                 findCouponByIdForUpdate(
                         preparation.couponId()
                 );
 
+
+        // ======================================
+        // CHECK EXISTING RESERVATION
+        // ======================================
+
         CouponUsage existingUsage =
                 couponUsageRepository
-                .findByOrderIdForUpdate(order.getId())
-                .orElse(null);
+
+                        .findByOrderIdForUpdate(
+                                order.getId()
+                        )
+
+                        .orElse(null);
+
+
+        // ======================================
+        // IDEMPOTENT RESERVATION HANDLING
+        // ======================================
 
         if (existingUsage != null) {
 
@@ -571,23 +823,35 @@ public class CouponUsageService {
                             preparation.customerId()
                     )
 
-                    && existingUsage.getCouponCode().equals(
+                    && Objects.equals(
+                            existingUsage.getCouponCode(),
                             preparation.couponCode()
                     )
 
                     && existingUsage.getOrderSubtotal()
-                       .compareTo(preparation.subtotal()) == 0
+                            .compareTo(
+                                    preparation.subtotal()
+                            ) == 0
 
                     && existingUsage.getDiscountAmount()
-                       .compareTo(preparation.discountAmount()) == 0
+                            .compareTo(
+                                    preparation.discountAmount()
+                            ) == 0
 
                     && existingUsage.getUsageStatus()
-                       == CouponUsageStatus.RESERVED;
+                            == CouponUsageStatus.RESERVED;
+
+
+            // Existing identical reservations remain valid
+            // even when global coupons are disabled.
 
             if (sameReservation) {
 
                 return;
             }
+
+
+            // Prevent duplicate or conflicting reservations.
 
             throw new InvalidCouponUsageStatusException(
                     "Order already has a different "
@@ -595,19 +859,47 @@ public class CouponUsageService {
             );
         }
 
-        // Revalidate before creating the reservation.
+
+        // ======================================
+        // GLOBAL COUPON CONFIGURATION
+        // ======================================
+
+        // Only new reservations require coupons
+        // to be globally enabled.
+
+        couponService.validateCouponEnabled(settings);
+
+
+        // ======================================
+        // REVALIDATE COUPON AVAILABILITY
+        // ======================================
 
         validateCouponAvailability(coupon);
+
+
+        // ======================================
+        // REVALIDATE MINIMUM ORDER AMOUNT
+        // ======================================
 
         validateMinimumOrderAmount(
                 coupon,
                 order.getSubtotal()
         );
 
+
+        // ======================================
+        // REVALIDATE USAGE LIMITS
+        // ======================================
+
         validateUsageLimits(
                 coupon,
                 order.getCustomer().getId()
         );
+
+
+        // ======================================
+        // RECALCULATE COUPON DISCOUNT
+        // ======================================
 
         BigDecimal currentDiscount =
                 couponService.calculateDiscount(
@@ -615,29 +907,53 @@ public class CouponUsageService {
                         order.getSubtotal()
                 );
 
+
+        // ======================================
+        // VALIDATE CURRENT DISCOUNT
+        // ======================================
+
         validateDiscountAmount(
                 order.getSubtotal(),
                 currentDiscount
         );
 
-        if (!coupon.getCode().equals(
+
+        // ======================================
+        // VALIDATE COUPON CONFIGURATION
+        // CONSISTENCY
+        // ======================================
+
+        if (!Objects.equals(
+                coupon.getCode(),
                 preparation.couponCode())
 
                 || currentDiscount.compareTo(
-                        preparation.discountAmount()) != 0) {
+                        preparation.discountAmount()
+                ) != 0) {
 
             throw new InvalidCouponException(
                     "Coupon configuration has changed"
             );
         }
 
+
+        // ======================================
+        // CREATE COUPON USAGE ENTITY
+        // ======================================
+
         CouponUsage usage = new CouponUsage();
+
+
+        // Entity associations.
 
         usage.setCoupon(coupon);
 
         usage.setCustomer(order.getCustomer());
 
         usage.setOrder(order);
+
+
+        // Historical coupon information.
 
         usage.setCouponCode(coupon.getCode());
 
@@ -649,6 +965,9 @@ public class CouponUsageService {
                 coupon.getDiscountValue()
         );
 
+
+        // Historical pricing information.
+
         usage.setOrderSubtotal(
                 order.getSubtotal()
         );
@@ -657,13 +976,24 @@ public class CouponUsageService {
                 preparation.discountAmount()
         );
 
+
+        // Reservation status.
+
         usage.setUsageStatus(
                 CouponUsageStatus.RESERVED
         );
 
+
+        // Reservation timestamp.
+
         usage.setReservedAt(
                 LocalDateTime.now()
         );
+
+
+        // ======================================
+        // SAVE COUPON RESERVATION
+        // ======================================
 
         couponUsageRepository.saveAndFlush(usage);
     }
@@ -673,130 +1003,179 @@ public class CouponUsageService {
     // 14. FIND ORDER COUPON WITH LOCK
     // ==========================================
 
- // ==========================================
- // 14. FIND ORDER COUPON WITH LOCK
- // ==========================================
+    private CouponUsage findOrderCouponForUpdate(
+            Order order) {
 
- private CouponUsage findOrderCouponForUpdate(
-         Order order) {
 
-     if (order == null || order.getId() == null) {
+        // Validate persisted order.
 
-         throw new IllegalArgumentException(
-                 "Persisted order is required"
-         );
-     }
+        if (order == null || order.getId() == null) {
 
-     // The caller must already hold the order lock.
+            throw new IllegalArgumentException(
+                    "Persisted order is required"
+            );
+        }
 
-     String couponCode = order.getCouponCode();
 
-     BigDecimal couponDiscount =
-             order.getDiscountAmount() == null
-                     ? BigDecimal.ZERO
-                     : order.getDiscountAmount();
+        // The caller must already hold the order lock.
 
-     // Product discounts alone do not require
-     // a coupon reservation.
+        String couponCode = order.getCouponCode();
 
-     if (couponCode == null || couponCode.isBlank()) {
+        BigDecimal couponDiscount =
 
-         if (couponDiscount.signum() != 0) {
+                order.getDiscountAmount() == null
 
-             throw new IllegalStateException(
-                     "Order has a coupon discount "
-                     + "but no coupon code"
-             );
-         }
+                        ? BigDecimal.ZERO
 
-         return null;
-     }
+                        : order.getDiscountAmount();
 
-     if (couponDiscount.signum() <= 0) {
 
-         throw new IllegalStateException(
-                 "Order has a coupon code "
-                 + "but no valid coupon discount"
-         );
-     }
+        // ======================================
+        // HANDLE ORDERS WITHOUT COUPONS
+        // ======================================
 
-     // Lock coupon first, including deleted coupons.
+        // Product discounts alone do not require
+        // a coupon reservation.
 
-     Coupon coupon = couponRepository
-             .findByCodeIncludingDeletedForUpdate(
-                     couponCode
-             )
-             .orElseThrow(() ->
-                     new CouponNotFoundException(
-                             "Order coupon not found"
-                     )
-             );
+        if (couponCode == null
+                || couponCode.isBlank()) {
 
-     // Lock the coupon usage after locking the coupon.
+            if (couponDiscount.signum() != 0) {
 
-     CouponUsage usage = couponUsageRepository
-             .findByOrderIdForUpdate(order.getId())
-             .orElseThrow(() ->
-                     new CouponUsageNotFoundException(
-                             "Coupon reservation not found"
-                     )
-             );
+                throw new IllegalStateException(
+                        "Order has a coupon discount "
+                        + "but no coupon code"
+                );
+            }
 
-     // Validate coupon association.
+            return null;
+        }
 
-     if (!Objects.equals(
-             usage.getCoupon().getId(),
-             coupon.getId())) {
 
-         throw new IllegalStateException(
-                 "Coupon reservation does not match "
-                 + "the order coupon"
-         );
-     }
+        // ======================================
+        // VALIDATE COUPON DISCOUNT
+        // ======================================
 
-     // Validate customer association.
+        if (couponDiscount.signum() <= 0) {
 
-     if (!Objects.equals(
-             usage.getCustomer().getId(),
-             order.getCustomer().getId())) {
+            throw new IllegalStateException(
+                    "Order has a coupon code "
+                    + "but no valid coupon discount"
+            );
+        }
 
-         throw new IllegalStateException(
-                 "Coupon reservation does not match "
-                 + "the order customer"
-         );
-     }
 
-     // Validate historical coupon code.
+        // ======================================
+        // LOCK COUPON INCLUDING DELETED COUPONS
+        // ======================================
 
-     if (!Objects.equals(
-             usage.getCouponCode(),
-             couponCode)) {
+        Coupon coupon = couponRepository
 
-         throw new IllegalStateException(
-                 "Coupon reservation code mismatch"
-         );
-     }
+                .findByCodeIncludingDeletedForUpdate(
+                        couponCode
+                )
 
-     // Validate historical pricing snapshots.
+                .orElseThrow(() ->
+                        new CouponNotFoundException(
+                                "Order coupon not found"
+                        )
+                );
 
-     if (usage.getOrderSubtotal().compareTo(
-             order.getSubtotal()) != 0) {
 
-         throw new IllegalStateException(
-                 "Coupon reservation subtotal mismatch"
-         );
-     }
+        // ======================================
+        // LOCK COUPON USAGE
+        // ======================================
 
-     if (usage.getDiscountAmount().compareTo(
-             couponDiscount) != 0) {
+        // Always lock the coupon before the usage.
 
-         throw new IllegalStateException(
-                 "Coupon reservation discount mismatch"
-         );
-     }
+        CouponUsage usage = couponUsageRepository
 
-     return usage;
- }
+                .findByOrderIdForUpdate(
+                        order.getId()
+                )
+
+                .orElseThrow(() ->
+                        new CouponUsageNotFoundException(
+                                "Coupon reservation not found"
+                        )
+                );
+
+
+        // ======================================
+        // VALIDATE COUPON ASSOCIATION
+        // ======================================
+
+        if (!Objects.equals(
+                usage.getCoupon().getId(),
+                coupon.getId())) {
+
+            throw new IllegalStateException(
+                    "Coupon reservation does not match "
+                    + "the order coupon"
+            );
+        }
+
+
+        // ======================================
+        // VALIDATE CUSTOMER ASSOCIATION
+        // ======================================
+
+        if (!Objects.equals(
+                usage.getCustomer().getId(),
+                order.getCustomer().getId())) {
+
+            throw new IllegalStateException(
+                    "Coupon reservation does not match "
+                    + "the order customer"
+            );
+        }
+
+
+        // ======================================
+        // VALIDATE HISTORICAL COUPON CODE
+        // ======================================
+
+        if (!Objects.equals(
+                usage.getCouponCode(),
+                couponCode)) {
+
+            throw new IllegalStateException(
+                    "Coupon reservation code mismatch"
+            );
+        }
+
+
+        // ======================================
+        // VALIDATE HISTORICAL SUBTOTAL
+        // ======================================
+
+        if (usage.getOrderSubtotal().compareTo(
+                order.getSubtotal()) != 0) {
+
+            throw new IllegalStateException(
+                    "Coupon reservation subtotal mismatch"
+            );
+        }
+
+
+        // ======================================
+        // VALIDATE HISTORICAL DISCOUNT
+        // ======================================
+
+        if (usage.getDiscountAmount().compareTo(
+                couponDiscount) != 0) {
+
+            throw new IllegalStateException(
+                    "Coupon reservation discount mismatch"
+            );
+        }
+
+
+        // Return locked coupon usage.
+
+        return usage;
+    }
+
 
     // ==========================================
     // 15. REDEEM COUPON
@@ -805,19 +1184,37 @@ public class CouponUsageService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void redeemCoupon(Order order) {
 
+
+        // ======================================
+        // FIND EXISTING COUPON RESERVATION
+        // ======================================
+
         CouponUsage usage =
                 findOrderCouponForUpdate(order);
+
+
+        // No coupon applied to the order.
 
         if (usage == null) {
 
             return;
         }
 
+
+        // ======================================
+        // IDEMPOTENT REDEMPTION
+        // ======================================
+
         if (usage.getUsageStatus()
                 == CouponUsageStatus.REDEEMED) {
 
             return;
         }
+
+
+        // ======================================
+        // VALIDATE RESERVATION STATUS
+        // ======================================
 
         if (usage.getUsageStatus()
                 != CouponUsageStatus.RESERVED) {
@@ -827,6 +1224,17 @@ public class CouponUsageService {
             );
         }
 
+
+        // ======================================
+        // REDEEM EXISTING COUPON
+        // ======================================
+
+        // Do not check current global coupon configuration.
+        //
+        // Existing reservations must remain redeemable
+        // after successful payment even when coupons
+        // have been disabled or expired.
+
         usage.setUsageStatus(
                 CouponUsageStatus.REDEEMED
         );
@@ -834,6 +1242,9 @@ public class CouponUsageService {
         usage.setRedeemedAt(
                 LocalDateTime.now()
         );
+
+
+        // Save redemption.
 
         couponUsageRepository.saveAndFlush(usage);
     }
@@ -850,19 +1261,37 @@ public class CouponUsageService {
 
             String releaseReason) {
 
+
+        // ======================================
+        // FIND EXISTING COUPON RESERVATION
+        // ======================================
+
         CouponUsage usage =
                 findOrderCouponForUpdate(order);
+
+
+        // No coupon applied to the order.
 
         if (usage == null) {
 
             return;
         }
 
+
+        // ======================================
+        // IDEMPOTENT RELEASE
+        // ======================================
+
         if (usage.getUsageStatus()
                 == CouponUsageStatus.RELEASED) {
 
             return;
         }
+
+
+        // ======================================
+        // VALIDATE RESERVATION STATUS
+        // ======================================
 
         if (usage.getUsageStatus()
                 != CouponUsageStatus.RESERVED) {
@@ -872,14 +1301,31 @@ public class CouponUsageService {
             );
         }
 
+
+        // ======================================
+        // VALIDATE RELEASE REASON
+        // ======================================
+
         if (releaseReason == null
+
                 || releaseReason.isBlank()
+
                 || releaseReason.trim().length() > 500) {
 
             throw new IllegalArgumentException(
                     "Valid coupon release reason is required"
             );
         }
+
+
+        // ======================================
+        // RELEASE EXISTING COUPON
+        // ======================================
+
+        // Do not check current global coupon configuration.
+        //
+        // Existing reservations must remain releasable
+        // during cancellation or expiration.
 
         usage.setUsageStatus(
                 CouponUsageStatus.RELEASED
@@ -892,6 +1338,9 @@ public class CouponUsageService {
         usage.setReleaseReason(
                 releaseReason.trim()
         );
+
+
+        // Save released reservation.
 
         couponUsageRepository.saveAndFlush(usage);
     }
@@ -907,7 +1356,14 @@ public class CouponUsageService {
         CouponUsageResponse response =
                 new CouponUsageResponse();
 
-        response.setId(usage.getId());
+
+        // ======================================
+        // COUPON INFORMATION
+        // ======================================
+
+        response.setId(
+                usage.getId()
+        );
 
         response.setCouponId(
                 usage.getCoupon().getId()
@@ -925,9 +1381,19 @@ public class CouponUsageService {
                 usage.getDiscountValue()
         );
 
+
+        // ======================================
+        // CUSTOMER INFORMATION
+        // ======================================
+
         response.setCustomerId(
                 usage.getCustomer().getId()
         );
+
+
+        // ======================================
+        // ORDER INFORMATION
+        // ======================================
 
         response.setOrderId(
                 usage.getOrder().getId()
@@ -936,6 +1402,11 @@ public class CouponUsageService {
         response.setOrderNumber(
                 usage.getOrder().getOrderNumber()
         );
+
+
+        // ======================================
+        // HISTORICAL PRICING INFORMATION
+        // ======================================
 
         response.setOrderSubtotal(
                 usage.getOrderSubtotal()
@@ -949,9 +1420,20 @@ public class CouponUsageService {
                 usage.getDiscountedSubtotal()
         );
 
+
+        // Preserve original order currency.
+        //
+        // Historical records must not depend on
+        // current application configuration.
+
         response.setCurrency(
                 usage.getOrder().getCurrency()
         );
+
+
+        // ======================================
+        // COUPON USAGE STATUS
+        // ======================================
 
         response.setUsageStatus(
                 usage.getUsageStatus()
@@ -960,6 +1442,11 @@ public class CouponUsageService {
         response.setCountedTowardsLimit(
                 usage.isCountedTowardsLimit()
         );
+
+
+        // ======================================
+        // COUPON LIFECYCLE TIMESTAMPS
+        // ======================================
 
         response.setReservedAt(
                 usage.getReservedAt()
@@ -977,6 +1464,11 @@ public class CouponUsageService {
                 usage.getReleaseReason()
         );
 
+
+        // ======================================
+        // AUDIT TIMESTAMPS
+        // ======================================
+
         response.setCreatedAt(
                 usage.getCreatedAt()
         );
@@ -984,6 +1476,9 @@ public class CouponUsageService {
         response.setUpdatedAt(
                 usage.getUpdatedAt()
         );
+
+
+        // Return response.
 
         return response;
     }
@@ -1012,7 +1507,17 @@ public class CouponUsageService {
 
                     String sortDirection) {
 
+
+        // ======================================
+        // FIND AUTHENTICATED CUSTOMER
+        // ======================================
+
         Customer customer = findCustomer(email);
+
+
+        // ======================================
+        // CREATE PAGINATION
+        // ======================================
 
         Pageable pageable =
                 CouponUsagePagination.createPageable(
@@ -1022,11 +1527,20 @@ public class CouponUsageService {
                         sortDirection
                 );
 
+
+        // ======================================
+        // RETRIEVE CUSTOMER COUPON HISTORY
+        // ======================================
+
         Page<CouponUsage> usages;
+
+
+        // Filter by usage status.
 
         if (usageStatus != null) {
 
             usages = couponUsageRepository
+
                     .findByCustomerIdAndUsageStatus(
                             customer.getId(),
                             usageStatus,
@@ -1035,12 +1549,20 @@ public class CouponUsageService {
 
         } else {
 
+            // Retrieve all customer-owned usages.
+
             usages = couponUsageRepository
+
                     .findByCustomerId(
                             customer.getId(),
                             pageable
                     );
         }
+
+
+        // ======================================
+        // RETURN PAGINATED RESPONSE
+        // ======================================
 
         return new PageResponse<>(
                 usages.map(this::mapToResponse)
@@ -1062,29 +1584,51 @@ public class CouponUsageService {
 
             Long orderId) {
 
+
+        // ======================================
+        // FIND AUTHENTICATED CUSTOMER
+        // ======================================
+
         Customer customer = findCustomer(email);
 
+
+        // ======================================
+        // VALIDATE ORDER OWNERSHIP
+        // ======================================
+
         orderRepository
+
                 .findByIdAndCustomerId(
                         orderId,
                         customer.getId()
                 )
+
                 .orElseThrow(() ->
                         new OrderNotFoundException(
                                 "Order not found"
                         )
                 );
 
+
+        // ======================================
+        // RETRIEVE CUSTOMER-OWNED COUPON USAGE
+        // ======================================
+
         CouponUsage usage = couponUsageRepository
+
                 .findByOrderIdAndCustomerId(
                         orderId,
                         customer.getId()
                 )
+
                 .orElseThrow(() ->
                         new CouponUsageNotFoundException(
                                 "No coupon associated with this order"
                         )
                 );
+
+
+        // Return historical coupon information.
 
         return mapToResponse(usage);
     }
@@ -1111,12 +1655,25 @@ public class CouponUsageService {
 
                     String sortDirection) {
 
+
+        // ======================================
+        // VALIDATE COUPON EXISTS
+        // ======================================
+
+        // Includes deleted coupons because
+        // historical records must remain accessible.
+
         if (!couponRepository.existsById(couponId)) {
 
             throw new CouponNotFoundException(
                     "Coupon not found"
             );
         }
+
+
+        // ======================================
+        // CREATE PAGINATION
+        // ======================================
 
         Pageable pageable =
                 CouponUsagePagination.createPageable(
@@ -1126,11 +1683,20 @@ public class CouponUsageService {
                         sortDirection
                 );
 
+
+        // ======================================
+        // RETRIEVE COUPON USAGE HISTORY
+        // ======================================
+
         Page<CouponUsage> usages;
+
+
+        // Filter by usage status.
 
         if (usageStatus != null) {
 
             usages = couponUsageRepository
+
                     .findByCouponIdAndUsageStatus(
                             couponId,
                             usageStatus,
@@ -1139,12 +1705,20 @@ public class CouponUsageService {
 
         } else {
 
+            // Retrieve all coupon usages.
+
             usages = couponUsageRepository
+
                     .findByCouponId(
                             couponId,
                             pageable
                     );
         }
+
+
+        // ======================================
+        // RETURN PAGINATED RESPONSE
+        // ======================================
 
         return new PageResponse<>(
                 usages.map(this::mapToResponse)
@@ -1161,15 +1735,24 @@ public class CouponUsageService {
     public CouponUsageResponse getCouponUsageById(
             Long usageId) {
 
+
+        // ======================================
+        // RETRIEVE COUPON USAGE
+        // ======================================
+
         CouponUsage usage = couponUsageRepository
+
                 .findById(usageId)
+
                 .orElseThrow(() ->
                         new CouponUsageNotFoundException(
                                 "Coupon usage not found"
                         )
                 );
 
+
+        // Return coupon usage information.
+
         return mapToResponse(usage);
     }
-
 }

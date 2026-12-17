@@ -4,6 +4,12 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
@@ -21,9 +27,13 @@ import org.springframework.web.server.ResponseStatusException;
 
 import jakarta.servlet.http.HttpServletRequest;
 
-
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    private static final Logger logger =
+            LoggerFactory.getLogger(
+                    GlobalExceptionHandler.class
+            );
 
 
     // ==========================================
@@ -62,7 +72,9 @@ public class GlobalExceptionHandler {
 
         CouponUsageNotFoundException.class,
 
-        NotificationNotFoundException.class
+        NotificationNotFoundException.class,
+
+        SettingNotFoundException.class
 
     })
     public ResponseEntity<ErrorResponse> handleNotFound(
@@ -80,7 +92,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -158,7 +169,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -176,7 +186,9 @@ public class GlobalExceptionHandler {
 
         MinimumOrderAmountException.class,
 
-        InvalidNotificationException.class
+        InvalidNotificationException.class,
+
+        InvalidSettingValueException.class
 
     })
     public ResponseEntity<ErrorResponse> handleBadRequest(
@@ -194,7 +206,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -218,7 +229,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -242,7 +252,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -266,7 +275,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -291,7 +299,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -315,7 +322,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -335,13 +341,10 @@ public class GlobalExceptionHandler {
 
         String message = ex.getReason();
 
-
         if (message == null || message.isBlank()) {
 
             message = resolveReasonPhrase(status);
-
         }
-
 
         return buildErrorResponse(
 
@@ -351,7 +354,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -367,7 +369,6 @@ public class GlobalExceptionHandler {
 
         Map<String, String> errors = new HashMap<>();
 
-
         ex.getBindingResult()
 
                 .getFieldErrors()
@@ -379,13 +380,11 @@ public class GlobalExceptionHandler {
                         error.getDefaultMessage()
                 ));
 
-
         return ResponseEntity
 
                 .status(HttpStatus.BAD_REQUEST)
 
                 .body(errors);
-
     }
 
 
@@ -405,7 +404,6 @@ public class GlobalExceptionHandler {
                 "Invalid value for parameter: "
                 + ex.getName();
 
-
         return buildErrorResponse(
 
                 HttpStatus.BAD_REQUEST,
@@ -414,7 +412,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -434,7 +431,6 @@ public class GlobalExceptionHandler {
                 "Required parameter is missing: "
                 + ex.getParameterName();
 
-
         return buildErrorResponse(
 
                 HttpStatus.BAD_REQUEST,
@@ -443,7 +439,6 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
@@ -467,12 +462,99 @@ public class GlobalExceptionHandler {
 
                 request
         );
-
     }
 
 
     // ==========================================
-    // 14. CENTRALIZED ERROR RESPONSE BUILDER
+    // 14. OPTIMISTIC LOCKING EXCEPTION - 409
+    // ==========================================
+
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<ErrorResponse> handleOptimisticLocking(
+
+            OptimisticLockingFailureException ex,
+
+            HttpServletRequest request
+    ) {
+
+        logger.warn(
+                "Concurrent modification detected for {}",
+                request.getRequestURI()
+        );
+
+        return buildErrorResponse(
+
+                HttpStatus.CONFLICT,
+
+                "The resource has been modified by another "
+                + "operation. Refresh and try again.",
+
+                request
+        );
+    }
+
+
+    // ==========================================
+    // 15. PESSIMISTIC LOCKING EXCEPTION - 409
+    // ==========================================
+
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ResponseEntity<ErrorResponse> handlePessimisticLocking(
+
+            PessimisticLockingFailureException ex,
+
+            HttpServletRequest request
+    ) {
+
+        logger.warn(
+                "Database locking conflict for {}",
+                request.getRequestURI()
+        );
+
+        return buildErrorResponse(
+
+                HttpStatus.CONFLICT,
+
+                "The resource is currently being modified "
+                + "by another operation. Please try again.",
+
+                request
+        );
+    }
+
+
+    // ==========================================
+    // 16. INTERNAL APPLICATION STATE ERROR - 500
+    // ==========================================
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ErrorResponse> handleIllegalState(
+
+            IllegalStateException ex,
+
+            HttpServletRequest request
+    ) {
+
+        logger.error(
+                "Internal application state error for {}",
+                request.getRequestURI(),
+                ex
+        );
+
+        return buildErrorResponse(
+
+                HttpStatus.INTERNAL_SERVER_ERROR,
+
+                "An internal application error occurred. "
+                + "Please try again later.",
+
+                request
+        );
+    }
+
+
+    // ==========================================
+    // 17. CENTRALIZED ERROR RESPONSE BUILDER
     // ==========================================
 
     private ResponseEntity<ErrorResponse> buildErrorResponse(
@@ -487,14 +569,12 @@ public class GlobalExceptionHandler {
         String reasonPhrase =
                 resolveReasonPhrase(status);
 
-
         String errorMessage =
                 message == null || message.isBlank()
 
                         ? reasonPhrase
 
                         : message;
-
 
         ErrorResponse error = new ErrorResponse(
 
@@ -509,18 +589,16 @@ public class GlobalExceptionHandler {
                 request.getRequestURI()
         );
 
-
         return ResponseEntity
 
                 .status(status)
 
                 .body(error);
-
     }
 
 
     // ==========================================
-    // 15. RESOLVE HTTP STATUS REASON
+    // 18. RESOLVE HTTP STATUS REASON
     // ==========================================
 
     private String resolveReasonPhrase(
@@ -530,13 +608,10 @@ public class GlobalExceptionHandler {
         HttpStatus httpStatus =
                 HttpStatus.resolve(status.value());
 
-
         return httpStatus != null
 
                 ? httpStatus.getReasonPhrase()
 
                 : "HTTP " + status.value();
-
     }
-
 }

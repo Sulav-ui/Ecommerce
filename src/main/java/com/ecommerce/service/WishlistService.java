@@ -9,6 +9,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.WishlistRequest;
 import com.ecommerce.dto.WishlistItemResponse;
 import com.ecommerce.dto.WishlistResponse;
@@ -34,11 +35,9 @@ import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.WishlistRepository;
 
-
 @Service
 @PreAuthorize("hasRole('CUSTOMER')")
 public class WishlistService {
-
 
     // ==========================================
     // 1. CONSTANTS
@@ -46,8 +45,6 @@ public class WishlistService {
 
     private static final BigDecimal ZERO =
             BigDecimal.ZERO.setScale(2);
-
-    private static final String CURRENCY = "USD";
 
 
     // ==========================================
@@ -66,6 +63,9 @@ public class WishlistService {
 
     private final ProductPricingService productPricingService;
 
+    private final ApplicationSettingService
+            applicationSettingService;
+
 
     // ==========================================
     // 3. CONSTRUCTOR
@@ -77,7 +77,9 @@ public class WishlistService {
             ProductRepository productRepository,
             InventoryRepository inventoryRepository,
             CartService cartService,
-            ProductPricingService productPricingService) {
+            ProductPricingService productPricingService,
+            ApplicationSettingService applicationSettingService
+    ) {
 
         this.wishlistRepository = wishlistRepository;
 
@@ -90,6 +92,9 @@ public class WishlistService {
         this.cartService = cartService;
 
         this.productPricingService = productPricingService;
+
+        this.applicationSettingService =
+                applicationSettingService;
     }
 
 
@@ -138,7 +143,6 @@ public class WishlistService {
                 .findByEmail(normalizeEmail(email))
 
                 .orElseThrow(() ->
-
                         new InvalidCredentialsException(
                                 "Customer not found"
                         )
@@ -159,7 +163,6 @@ public class WishlistService {
                 .findByEmailForUpdate(normalizeEmail(email))
 
                 .orElseThrow(() ->
-
                         new InvalidCredentialsException(
                                 "Customer not found"
                         )
@@ -197,7 +200,6 @@ public class WishlistService {
                 .findByIdAndDeletedFalse(productId)
 
                 .orElseThrow(() ->
-
                         new ProductNotFoundException(
                                 "Product not found"
                         )
@@ -231,7 +233,11 @@ public class WishlistService {
 
     private WishlistItemResponse mapToItemResponse(
             Wishlist wishlist,
-            LocalDateTime pricingTime) {
+            LocalDateTime pricingTime,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateSettings(settings);
 
         Product product = wishlist.getProduct();
 
@@ -274,39 +280,54 @@ public class WishlistService {
         // PRODUCT PRICING
         // ======================================
 
+        // Retrieve original product price
+
         BigDecimal originalPrice =
                 productPricingService.getOriginalPrice(
                         product
                 );
 
 
+        // Calculate configuration-aware effective price
+
         BigDecimal effectivePrice =
                 productPricingService.getEffectivePrice(
                         product,
-                        pricingTime
+                        pricingTime,
+                        settings
                 );
 
+
+        // Retrieve effective discount percentage
 
         BigDecimal discountPercentage =
                 productPricingService
                         .getEffectiveDiscountPercentage(
                                 product,
-                                pricingTime
+                                pricingTime,
+                                settings
                         );
 
+
+        // Calculate actual discount amount
 
         BigDecimal discountAmount =
                 originalPrice.subtract(effectivePrice);
 
 
+        // Check whether discount is currently effective
+
         boolean discountEffective =
                 productPricingService.isDiscountEffective(
                         product,
-                        pricingTime
+                        pricingTime,
+                        settings
                 );
 
 
-        // Determine whether product can be added to cart
+        // Determine basic product eligibility for cart.
+        // Actual cart capacity and combined quantity
+        // are validated by CartService.
 
         boolean canAddToCart =
                 productAvailable
@@ -353,7 +374,9 @@ public class WishlistService {
 
         response.setDiscountEffective(discountEffective);
 
-        response.setCurrency(CURRENCY);
+        response.setCurrency(
+                settings.getCurrency()
+        );
 
 
         // Category information
@@ -391,7 +414,11 @@ public class WishlistService {
 
     private WishlistResponse mapToWishlistResponse(
             Customer customer,
-            List<Wishlist> wishlistItems) {
+            List<Wishlist> wishlistItems,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateSettings(settings);
 
 
         // Use the same pricing timestamp for all items
@@ -400,15 +427,19 @@ public class WishlistService {
                 LocalDateTime.now();
 
 
-        // Map wishlist items
+        // Map all wishlist items using the same
+        // application configuration snapshot.
 
         List<WishlistItemResponse> items =
                 wishlistItems.stream()
 
-                        .map(item -> mapToItemResponse(
-                                item,
-                                pricingTime
-                        ))
+                        .map(item ->
+                                mapToItemResponse(
+                                        item,
+                                        pricingTime,
+                                        settings
+                                )
+                        )
 
                         .toList();
 
@@ -507,7 +538,9 @@ public class WishlistService {
 
         response.setTotalValue(totalValue);
 
-        response.setCurrency(CURRENCY);
+        response.setCurrency(
+                settings.getCurrency()
+        );
 
         response.setEmpty(items.isEmpty());
 
@@ -525,7 +558,8 @@ public class WishlistService {
     )
     public WishlistItemResponse addToWishlist(
             String email,
-            WishlistRequest request) {
+            WishlistRequest request
+    ) {
 
         if (request == null) {
 
@@ -544,6 +578,12 @@ public class WishlistService {
 
         Customer customer =
                 findCustomerForUpdate(email);
+
+
+        // Retrieve application configuration
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
 
         // Retrieve product
@@ -596,11 +636,13 @@ public class WishlistService {
                 wishlistRepository.save(wishlist);
 
 
-        // Return response with current pricing
+        // Return response using current configuration
+        // and effective product pricing.
 
         return mapToItemResponse(
                 savedWishlist,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -617,6 +659,16 @@ public class WishlistService {
 
         Customer customer = findCustomer(email);
 
+
+        // Retrieve configuration once for the
+        // complete wishlist response.
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
+        // Retrieve customer's wishlist items
+
         List<Wishlist> wishlistItems =
                 wishlistRepository
 
@@ -624,9 +676,13 @@ public class WishlistService {
                                 customer.getId()
                         );
 
+
+        // Return configuration-aware wishlist
+
         return mapToWishlistResponse(
                 customer,
-                wishlistItems
+                wishlistItems,
+                settings
         );
     }
 
@@ -641,7 +697,8 @@ public class WishlistService {
     )
     public void removeFromWishlist(
             String email,
-            Long productId) {
+            Long productId
+    ) {
 
         validateProductId(productId);
 
@@ -656,11 +713,13 @@ public class WishlistService {
                 )
 
                 .orElseThrow(() ->
-
                         new WishlistItemNotFoundException(
                                 "Product not found in your wishlist"
                         )
                 );
+
+
+        // Remove wishlist entry
 
         wishlistRepository.delete(wishlist);
     }
@@ -678,6 +737,9 @@ public class WishlistService {
 
         Customer customer =
                 findCustomerForUpdate(email);
+
+
+        // Delete all customer-owned wishlist entries
 
         wishlistRepository.deleteByCustomerId(
                 customer.getId()
@@ -713,7 +775,8 @@ public class WishlistService {
     )
     public boolean isProductInWishlist(
             String email,
-            Long productId) {
+            Long productId
+    ) {
 
         validateProductId(productId);
 
@@ -738,8 +801,8 @@ public class WishlistService {
     )
     public CartResponse moveToCart(
             String email,
-            Long productId) {
-
+            Long productId
+    ) {
 
         // Validate product ID
 
@@ -762,7 +825,6 @@ public class WishlistService {
                 )
 
                 .orElseThrow(() ->
-
                         new WishlistItemNotFoundException(
                                 "Product not found in your wishlist"
                         )
@@ -780,8 +842,16 @@ public class WishlistService {
 
 
         // Add product to cart.
-        // CartService validates inventory and calculates
-        // the latest effective product price.
+        //
+        // CartService is responsible for:
+        //
+        // 1. Product availability validation
+        // 2. Available inventory validation
+        // 3. Maximum distinct cart items
+        // 4. Maximum quantity per item
+        // 5. Combined quantity validation
+        // 6. Configuration-aware product pricing
+        // 7. Checkout eligibility
 
         CartResponse cartResponse =
                 cartService.addItemToCart(
@@ -792,6 +862,9 @@ public class WishlistService {
 
         // Remove product from wishlist only after
         // the cart operation succeeds.
+        //
+        // Both operations participate in the same
+        // database transaction.
 
         wishlistRepository.delete(wishlist);
 
@@ -801,4 +874,20 @@ public class WishlistService {
         return cartResponse;
     }
 
+
+    // ==========================================
+    // 20. VALIDATE CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    private void validateSettings(
+            ApplicationSettingSnapshot settings
+    ) {
+
+        if (settings == null) {
+
+            throw new IllegalStateException(
+                    "Application configuration snapshot is required"
+            );
+        }
+    }
 }

@@ -6,6 +6,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.InventoryRequest;
 import com.ecommerce.dto.InventoryResponse;
 
@@ -33,6 +34,12 @@ public class InventoryService {
     private final InventoryNotificationPublisher
             inventoryNotificationPublisher;
 
+    private final ApplicationSettingService
+            applicationSettingService;
+
+    private final InventoryConfigurationService
+            inventoryConfigurationService;
+
 
     // ==========================================
     // CONSTRUCTOR INJECTION
@@ -41,7 +48,9 @@ public class InventoryService {
     public InventoryService(
             InventoryRepository inventoryRepository,
             ProductRepository productRepository,
-            InventoryNotificationPublisher inventoryNotificationPublisher) {
+            InventoryNotificationPublisher inventoryNotificationPublisher,
+            ApplicationSettingService applicationSettingService,
+            InventoryConfigurationService inventoryConfigurationService) {
 
         this.inventoryRepository = inventoryRepository;
 
@@ -49,6 +58,12 @@ public class InventoryService {
 
         this.inventoryNotificationPublisher =
                 inventoryNotificationPublisher;
+
+        this.applicationSettingService =
+                applicationSettingService;
+
+        this.inventoryConfigurationService =
+                inventoryConfigurationService;
     }
 
 
@@ -88,16 +103,6 @@ public class InventoryService {
         }
 
 
-        // Validate low-stock threshold
-
-        if (request.getLowStockThreshold() == null
-                || request.getLowStockThreshold() < 0) {
-
-            throw new IllegalArgumentException(
-                    "Low stock threshold cannot be negative or null");
-        }
-
-
         // Retrieve and lock product
 
         Product product = findProductForUpdate(productId);
@@ -112,6 +117,21 @@ public class InventoryService {
         }
 
 
+        // Retrieve application configuration
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+
+        // Resolve custom or configured default threshold
+
+        int lowStockThreshold =
+                resolveLowStockThreshold(
+                        request.getLowStockThreshold(),
+                        settings
+                );
+
+
         // Create inventory
 
         Inventory inventory = new Inventory();
@@ -124,7 +144,7 @@ public class InventoryService {
         inventory.setReservedQuantity(0);
 
         inventory.setLowStockThreshold(
-                request.getLowStockThreshold());
+                lowStockThreshold);
 
 
         // Validate inventory state
@@ -141,7 +161,8 @@ public class InventoryService {
         } catch (DataIntegrityViolationException ex) {
 
             throw new DuplicateInventoryException(
-                    "Inventory could not be created due to a data constraint conflict");
+                    "Inventory could not be created due to "
+                    + "a data constraint conflict");
         }
 
 
@@ -216,11 +237,8 @@ public class InventoryService {
         // Evaluate inventory notification
 
         publishInventoryStatusChange(
-
                 updatedInventory,
-
                 previousAvailableQuantity,
-
                 previousLowStockThreshold
         );
 
@@ -289,11 +307,8 @@ public class InventoryService {
         // Evaluate low-stock and out-of-stock alerts
 
         publishInventoryStatusChange(
-
                 updatedInventory,
-
                 previousAvailableQuantity,
-
                 previousLowStockThreshold
         );
 
@@ -373,11 +388,8 @@ public class InventoryService {
         // Evaluate available inventory after reservation
 
         publishInventoryStatusChange(
-
                 updatedInventory,
-
                 previousAvailableQuantity,
-
                 previousLowStockThreshold
         );
 
@@ -450,11 +462,8 @@ public class InventoryService {
         // Evaluate inventory status change
 
         publishInventoryStatusChange(
-
                 updatedInventory,
-
                 previousAvailableQuantity,
-
                 previousLowStockThreshold
         );
 
@@ -534,11 +543,8 @@ public class InventoryService {
         // Normally available quantity remains unchanged.
 
         publishInventoryStatusChange(
-
                 updatedInventory,
-
                 previousAvailableQuantity,
-
                 previousLowStockThreshold
         );
 
@@ -554,7 +560,6 @@ public class InventoryService {
     @Transactional(readOnly = true)
     public InventoryResponse getInventoryByProductId(
             Long productId) {
-
 
         // Verify product exists
 
@@ -622,7 +627,6 @@ public class InventoryService {
             Long productId,
             Integer lowStockThreshold) {
 
-
         // Validate threshold
 
         if (lowStockThreshold == null
@@ -671,16 +675,28 @@ public class InventoryService {
         // Evaluate stock status using updated threshold
 
         publishInventoryStatusChange(
-
                 updatedInventory,
-
                 previousAvailableQuantity,
-
                 previousLowStockThreshold
         );
 
 
         return mapToResponse(updatedInventory);
+    }
+
+
+    // ==========================================
+    // 12. GET CONFIGURED DEFAULT LOW-STOCK THRESHOLD
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public int getDefaultLowStockThreshold() {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return inventoryConfigurationService
+                .getDefaultLowStockThreshold(settings);
     }
 
 
@@ -800,13 +816,9 @@ public class InventoryService {
     // ==========================================
 
     private void publishInventoryStatusChange(
-
             Inventory inventory,
-
             int previousAvailableQuantity,
-
             int previousLowStockThreshold) {
-
 
         int currentAvailableQuantity =
                 inventory.getAvailableQuantity();
@@ -842,11 +854,8 @@ public class InventoryService {
 
         inventoryNotificationPublisher
                 .publishStockStatusChange(
-
                         inventory,
-
                         previousAvailableQuantity,
-
                         previousLowStockThreshold
                 );
     }
@@ -898,4 +907,31 @@ public class InventoryService {
         return response;
     }
 
+
+    // ==========================================
+    // 9. RESOLVE LOW-STOCK THRESHOLD
+    // ==========================================
+
+    private int resolveLowStockThreshold(
+            Integer requestedThreshold,
+            ApplicationSettingSnapshot settings) {
+
+        if (requestedThreshold != null) {
+
+            if (requestedThreshold < 0) {
+
+                throw new IllegalArgumentException(
+                        "Low stock threshold cannot be negative");
+            }
+
+            return requestedThreshold;
+        }
+
+
+        // Use configured default when no custom
+        // threshold is supplied.
+
+        return inventoryConfigurationService
+                .getDefaultLowStockThreshold(settings);
+    }
 }

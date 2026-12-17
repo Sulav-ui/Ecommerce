@@ -1,0 +1,56 @@
+package com.ecommerce.enums;
+
+public enum CheckoutValidationCode {
+
+    // Customer validation
+    CUSTOMER_INACTIVE,
+
+    // Cart validation
+    CART_EMPTY,
+    CART_ITEM_LIMIT_EXCEEDED,
+    INVALID_QUANTITY,
+    QUANTITY_LIMIT_EXCEEDED,
+
+    // Product validation
+    PRODUCT_UNAVAILABLE,
+    CATEGORY_UNAVAILABLE,
+    INVALID_PRODUCT_PRICE,
+    PRODUCT_PRICE_CHANGED,
+
+    // Inventory validation
+    INVENTORY_UNAVAILABLE,
+    INSUFFICIENT_STOCK,
+    OUT_OF_STOCK,
+    LOW_STOCK,
+
+    // Address validation
+    SHIPPING_ADDRESS_REQUIRED,
+    INVALID_SHIPPING_ADDRESS,
+    INCOMPLETE_SHIPPING_ADDRESS,
+
+    // Coupon validation
+    INVALID_COUPON,
+    COUPON_DISABLED,
+    COUPON_EXPIRED,
+    COUPON_NOT_AVAILABLE,
+    COUPON_USAGE_LIMIT_EXCEEDED,
+    COUPON_MINIMUM_AMOUNT_NOT_MET,
+
+    // Payment validation
+    PAYMENT_METHOD_REQUIRED,
+    PAYMENT_METHOD_UNAVAILABLE,
+    PAYMENT_GATEWAY_UNAVAILABLE,
+
+    // Pricing validation
+    INVALID_ORDER_AMOUNT,
+    MINIMUM_ORDER_AMOUNT_NOT_MET,
+    MAXIMUM_ORDER_AMOUNT_EXCEEDED,
+
+    // Application configuration
+    MAINTENANCE_MODE_ENABLED,
+    CHECKOUT_DISABLED,
+
+    // Shipping information
+    FREE_SHIPPING_AVAILABLE,
+    FREE_SHIPPING_THRESHOLD_NOT_MET
+}

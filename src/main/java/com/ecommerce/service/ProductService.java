@@ -2,28 +2,25 @@ package com.ecommerce.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-
 import java.time.LocalDateTime;
-
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.dao.DataIntegrityViolationException;
-
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.PageRequest;
-
 import org.springframework.data.jpa.domain.Specification;
-
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.ProductRequest;
 import com.ecommerce.dto.ProductResponse;
 import com.ecommerce.dto.ProductFilterRequest;
@@ -55,17 +52,13 @@ import com.ecommerce.repository.ProductImageRepository;
 
 import com.ecommerce.specification.ProductSpecification;
 
-
 @Service
 @Transactional(readOnly = true)
 public class ProductService {
 
-
     // ==========================================
     // 1. CONSTANTS
     // ==========================================
-
-    private static final String CURRENCY = "USD";
 
     private static final BigDecimal ZERO =
             new BigDecimal("0.00");
@@ -89,37 +82,30 @@ public class ProductService {
 
     private final ProductPricingService productPricingService;
 
+    private final ApplicationSettingService applicationSettingService;
+
 
     // ==========================================
     // 3. CONSTRUCTOR
     // ==========================================
 
     public ProductService(
-
             ProductRepository productRepository,
-
             CategoryRepository categoryRepository,
-
             ReviewRepository reviewRepository,
-
             InventoryRepository inventoryRepository,
-
             ProductImageRepository productImageRepository,
-
-            ProductPricingService productPricingService
+            ProductPricingService productPricingService,
+            ApplicationSettingService applicationSettingService
     ) {
 
         this.productRepository = productRepository;
-
         this.categoryRepository = categoryRepository;
-
         this.reviewRepository = reviewRepository;
-
         this.inventoryRepository = inventoryRepository;
-
         this.productImageRepository = productImageRepository;
-
         this.productPricingService = productPricingService;
+        this.applicationSettingService = applicationSettingService;
     }
 
 
@@ -132,7 +118,10 @@ public class ProductService {
             ProductRequest request
     ) {
 
-        validateProductRequest(request);
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        validateProductRequest(request, null, settings);
 
         String sku = normalizeSku(request.getSku());
 
@@ -158,11 +147,11 @@ public class ProductService {
 
         applyDiscountConfiguration(
                 request,
-                product
+                product,
+                settings
         );
 
         product.setActive(true);
-
         product.setDeleted(false);
 
         Product savedProduct;
@@ -180,7 +169,11 @@ public class ProductService {
             );
         }
 
-        return mapToResponse(savedProduct);
+        return mapToResponse(
+                savedProduct,
+                LocalDateTime.now(),
+                settings
+        );
     }
 
 
@@ -190,16 +183,21 @@ public class ProductService {
 
     @Transactional
     public ProductResponse updateProduct(
-
             Long id,
-
             ProductRequest request
     ) {
 
-        validateProductRequest(request);
-
         Product product =
                 findProductForUpdate(id);
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        validateProductRequest(
+                request,
+                product,
+                settings
+        );
 
         String sku =
                 normalizeSku(request.getSku());
@@ -225,7 +223,8 @@ public class ProductService {
 
         applyDiscountConfiguration(
                 request,
-                product
+                product,
+                settings
         );
 
         Product updatedProduct;
@@ -243,7 +242,11 @@ public class ProductService {
             );
         }
 
-        return mapToResponse(updatedProduct);
+        return mapToResponse(
+                updatedProduct,
+                LocalDateTime.now(),
+                settings
+        );
     }
 
 
@@ -257,6 +260,9 @@ public class ProductService {
 
         validatePageable(pageable);
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         Page<Product> products =
                 productRepository.findByDeletedFalse(
                         pageable
@@ -264,7 +270,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -273,9 +280,7 @@ public class ProductService {
     // 7. GET PRODUCT BY ID - ADMIN
     // ==========================================
 
-    public ProductResponse getProductById(
-            Long id
-    ) {
+    public ProductResponse getProductById(Long id) {
 
         Product product =
                 findProductOrThrow(id);
@@ -289,14 +294,11 @@ public class ProductService {
     // ==========================================
 
     public Page<ProductResponse> getProductsByCategory(
-
             Long categoryId,
-
             Pageable pageable
     ) {
 
         validateId(categoryId, "Category ID");
-
         validatePageable(pageable);
 
         categoryRepository
@@ -308,6 +310,9 @@ public class ProductService {
                         )
                 );
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         Page<Product> products =
                 productRepository
                         .findByCategoryIdAndDeletedFalse(
@@ -317,7 +322,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -327,9 +333,7 @@ public class ProductService {
     // ==========================================
 
     @Transactional
-    public ProductResponse activateProduct(
-            Long id
-    ) {
+    public ProductResponse activateProduct(Long id) {
 
         Product product =
                 findProductForUpdate(id);
@@ -357,9 +361,7 @@ public class ProductService {
     // ==========================================
 
     @Transactional
-    public ProductResponse deactivateProduct(
-            Long id
-    ) {
+    public ProductResponse deactivateProduct(Long id) {
 
         Product product =
                 findProductForUpdate(id);
@@ -383,20 +385,14 @@ public class ProductService {
     // ==========================================
 
     @Transactional
-    public void deleteProduct(
-            Long id
-    ) {
+    public void deleteProduct(Long id) {
 
         Product product =
                 findProductForUpdate(id);
 
         product.setActive(false);
-
         product.setDeleted(true);
-
-        product.setDeletedAt(
-                LocalDateTime.now()
-        );
+        product.setDeletedAt(LocalDateTime.now());
 
         productRepository.saveAndFlush(product);
     }
@@ -412,6 +408,9 @@ public class ProductService {
 
         validatePageable(pageable);
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         Page<Product> products =
                 productRepository
                         .findByActiveTrueAndDeletedFalseAndCategoryActiveTrueAndCategoryDeletedFalse(
@@ -420,7 +419,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -429,9 +429,7 @@ public class ProductService {
     // 13. GET ACTIVE PRODUCT BY ID - PUBLIC
     // ==========================================
 
-    public ProductResponse getActiveProductById(
-            Long id
-    ) {
+    public ProductResponse getActiveProductById(Long id) {
 
         validateId(id, "Product ID");
 
@@ -455,17 +453,16 @@ public class ProductService {
     // 14. GET ACTIVE PRODUCTS BY CATEGORY
     // ==========================================
 
-    public Page<ProductResponse>
-            getActiveProductsByCategory(
-
-                    Long categoryId,
-
-                    Pageable pageable
-            ) {
+    public Page<ProductResponse> getActiveProductsByCategory(
+            Long categoryId,
+            Pageable pageable
+    ) {
 
         validatePageable(pageable);
-
         validatePublicCategory(categoryId);
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
         Page<Product> products =
                 productRepository
@@ -476,7 +473,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -486,32 +484,21 @@ public class ProductService {
     // ==========================================
 
     public Page<ProductResponse> searchProducts(
-
             String keyword,
-
             Long categoryId,
-
             String brand,
-
             BigDecimal minPrice,
-
             BigDecimal maxPrice,
-
             Pageable pageable
     ) {
 
         validatePageable(pageable);
 
         validateSearchParameters(
-
                 keyword,
-
                 categoryId,
-
                 brand,
-
                 minPrice,
-
                 maxPrice
         );
 
@@ -519,6 +506,9 @@ public class ProductService {
 
             validatePublicCategory(categoryId);
         }
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
         LocalDateTime currentTime =
                 LocalDateTime.now();
@@ -545,7 +535,8 @@ public class ProductService {
                                 ProductSpecification
                                         .hasMinEffectivePrice(
                                                 minPrice,
-                                                currentTime
+                                                currentTime,
+                                                settings
                                         )
                         )
 
@@ -553,7 +544,8 @@ public class ProductService {
                                 ProductSpecification
                                         .hasMaxEffectivePrice(
                                                 maxPrice,
-                                                currentTime
+                                                currentTime,
+                                                settings
                                         )
                         );
 
@@ -565,7 +557,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                currentTime
+                currentTime,
+                settings
         );
     }
 
@@ -591,15 +584,10 @@ public class ProductService {
         );
 
         validateSearchParameters(
-
                 filter.getKeyword(),
-
                 filter.getCategoryId(),
-
                 filter.getBrand(),
-
                 filter.getMinPrice(),
-
                 filter.getMaxPrice()
         );
 
@@ -610,21 +598,24 @@ public class ProductService {
             );
         }
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         LocalDateTime currentTime =
                 LocalDateTime.now();
 
         Specification<Product> specification =
                 ProductSpecification.withFilters(
                         filter,
-                        currentTime
+                        currentTime,
+                        settings
                 );
 
         // Sorting is handled by ProductSpecification.
+
         Pageable pageable =
                 PageRequest.of(
-
                         filter.getPage(),
-
                         filter.getSize()
                 );
 
@@ -636,7 +627,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                currentTime
+                currentTime,
+                settings
         );
     }
 
@@ -646,13 +638,14 @@ public class ProductService {
     // ==========================================
 
     public Page<ProductResponse> getProductsByStatus(
-
             boolean active,
-
             Pageable pageable
     ) {
 
         validatePageable(pageable);
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
         Page<Product> products =
                 productRepository
@@ -663,7 +656,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -678,6 +672,9 @@ public class ProductService {
 
         validatePageable(pageable);
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         Page<Product> products =
                 productRepository.findByDeletedTrue(
                         pageable
@@ -685,7 +682,8 @@ public class ProductService {
 
         return mapProductPage(
                 products,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -694,9 +692,7 @@ public class ProductService {
     // 19. GET PRODUCT BY SKU - ADMIN
     // ==========================================
 
-    public ProductResponse getProductBySku(
-            String sku
-    ) {
+    public ProductResponse getProductBySku(String sku) {
 
         String normalizedSku =
                 normalizeSku(sku);
@@ -723,9 +719,7 @@ public class ProductService {
 
     @Transactional
     public ProductResponse updateProductDiscount(
-
             Long productId,
-
             ProductDiscountRequest request
     ) {
 
@@ -742,19 +736,18 @@ public class ProductService {
         Product product =
                 findProductForUpdate(productId);
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         productPricingService.validateDiscountConfiguration(
-
                 request.getDiscountPercentage(),
-
                 request.getDiscountActive(),
-
                 request.getDiscountStartDate(),
-
-                request.getDiscountEndDate()
+                request.getDiscountEndDate(),
+                settings
         );
 
         product.setDiscountPercentage(
-
                 request.getDiscountPercentage()
                         .setScale(
                                 2,
@@ -777,7 +770,11 @@ public class ProductService {
         Product updatedProduct =
                 productRepository.saveAndFlush(product);
 
-        return mapToResponse(updatedProduct);
+        return mapToResponse(
+                updatedProduct,
+                LocalDateTime.now(),
+                settings
+        );
     }
 
 
@@ -793,15 +790,15 @@ public class ProductService {
         Product product =
                 findProductForUpdate(productId);
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         productPricingService.validateDiscountConfiguration(
-
                 product.getDiscountPercentage(),
-
                 true,
-
                 product.getDiscountStartDate(),
-
-                product.getDiscountEndDate()
+                product.getDiscountEndDate(),
+                settings
         );
 
         product.setDiscountActive(true);
@@ -809,7 +806,11 @@ public class ProductService {
         Product updatedProduct =
                 productRepository.saveAndFlush(product);
 
-        return mapToResponse(updatedProduct);
+        return mapToResponse(
+                updatedProduct,
+                LocalDateTime.now(),
+                settings
+        );
     }
 
 
@@ -847,11 +848,8 @@ public class ProductService {
                 findProductForUpdate(productId);
 
         product.setDiscountPercentage(ZERO);
-
         product.setDiscountActive(false);
-
         product.setDiscountStartDate(null);
-
         product.setDiscountEndDate(null);
 
         Product updatedProduct =
@@ -883,9 +881,13 @@ public class ProductService {
                                 )
                         );
 
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
         return mapPricing(
                 product,
-                LocalDateTime.now()
+                LocalDateTime.now(),
+                settings
         );
     }
 
@@ -922,11 +924,8 @@ public class ProductService {
     // ==========================================
 
     private void mapRequestToEntity(
-
             ProductRequest request,
-
             Product product,
-
             Category category
     ) {
 
@@ -945,7 +944,6 @@ public class ProductService {
         );
 
         product.setPrice(
-
                 request.getPrice().setScale(
                         2,
                         RoundingMode.HALF_UP
@@ -960,6 +958,7 @@ public class ProductService {
 
         // Preserve the primary gallery image when
         // the product already has managed images.
+
         if (product.getId() == null
 
                 || !productImageRepository
@@ -983,23 +982,24 @@ public class ProductService {
     // ==========================================
 
     private void applyDiscountConfiguration(
-
             ProductRequest request,
-
-            Product product
+            Product product,
+            ApplicationSettingSnapshot settings
     ) {
+
+        BigDecimal existingPercentage =
+                product.getDiscountPercentage() == null
+
+                        ? ZERO
+
+                        : product.getDiscountPercentage();
 
         BigDecimal discountPercentage =
                 request.getDiscountPercentage() != null
 
                         ? request.getDiscountPercentage()
 
-                        : product.getDiscountPercentage();
-
-        if (discountPercentage == null) {
-
-            discountPercentage = ZERO;
-        }
+                        : existingPercentage;
 
         boolean discountActive =
                 request.getDiscountActive() != null
@@ -1022,19 +1022,61 @@ public class ProductService {
 
                         : product.getDiscountEndDate();
 
-        productPricingService.validateDiscountConfiguration(
+        boolean percentageChanged =
+                discountPercentage.compareTo(
+                        existingPercentage
+                ) != 0;
 
-                discountPercentage,
+        boolean activeStatusChanged =
+                discountActive
+                        != product.isDiscountActive();
 
-                discountActive,
+        boolean scheduleChanged =
+                !Objects.equals(
+                        discountStartDate,
+                        product.getDiscountStartDate()
+                )
 
-                discountStartDate,
+                || !Objects.equals(
+                        discountEndDate,
+                        product.getDiscountEndDate()
+                );
 
-                discountEndDate
-        );
+        boolean discountConfigurationChanged =
+                percentageChanged
+                        || activeStatusChanged
+                        || scheduleChanged;
+
+        // Allow an existing discount to be disabled
+        // even if its stored percentage exceeds the
+        // newly configured maximum.
+
+        boolean deactivationOnly =
+                product.getId() != null
+                        && activeStatusChanged
+                        && !discountActive
+                        && !percentageChanged
+                        && !scheduleChanged;
+
+        // Validate new or changed configurations.
+        // Preserve unchanged existing configurations.
+
+        if (product.getId() == null
+
+                || (discountConfigurationChanged
+                        && !deactivationOnly)) {
+
+            productPricingService
+                    .validateDiscountConfiguration(
+                            discountPercentage,
+                            discountActive,
+                            discountStartDate,
+                            discountEndDate,
+                            settings
+                    );
+        }
 
         product.setDiscountPercentage(
-
                 discountPercentage.setScale(
                         2,
                         RoundingMode.HALF_UP
@@ -1057,15 +1099,27 @@ public class ProductService {
             Product product
     ) {
 
-        LocalDateTime currentTime =
-                LocalDateTime.now();
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return mapToResponse(
+                product,
+                LocalDateTime.now(),
+                settings
+        );
+    }
+
+
+    private ProductResponse mapToResponse(
+            Product product,
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
 
         ProductRatingProjection rating =
                 reviewRepository
                         .findProductRatingSummary(
-
                                 product.getId(),
-
                                 ReviewStatus.APPROVED
                         )
 
@@ -1086,16 +1140,12 @@ public class ProductService {
                         );
 
         return mapProductResponse(
-
                 product,
-
                 rating,
-
                 inventory,
-
                 images,
-
-                currentTime
+                currentTime,
+                settings
         );
     }
 
@@ -1105,10 +1155,9 @@ public class ProductService {
     // ==========================================
 
     private Page<ProductResponse> mapProductPage(
-
             Page<Product> products,
-
-            LocalDateTime currentTime
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
     ) {
 
         if (products.isEmpty()) {
@@ -1142,19 +1191,15 @@ public class ProductService {
         return products.map(product ->
 
                 mapProductResponse(
-
                         product,
-
                         ratingMap.get(product.getId()),
-
                         inventoryMap.get(product.getId()),
-
                         imageMap.getOrDefault(
                                 product.getId(),
                                 List.of()
                         ),
-
-                        currentTime
+                        currentTime,
+                        settings
                 )
         );
     }
@@ -1176,18 +1221,14 @@ public class ProductService {
 
         return reviewRepository
                 .findProductRatingSummaries(
-
                         productIds,
-
                         ReviewStatus.APPROVED
                 )
 
                 .stream()
 
                 .collect(
-
                         Collectors.toMap(
-
                                 ProductRatingProjection
                                         ::getProductId,
 
@@ -1219,9 +1260,7 @@ public class ProductService {
                 .stream()
 
                 .collect(
-
                         Collectors.toMap(
-
                                 ProductInventoryProjection
                                         ::getProductId,
 
@@ -1260,11 +1299,8 @@ public class ProductService {
                     image.getProduct().getId();
 
             imageMap.computeIfAbsent(
-
                     productId,
-
                     key -> new ArrayList<>()
-
             ).add(image);
         }
 
@@ -1277,16 +1313,12 @@ public class ProductService {
     // ==========================================
 
     private ProductResponse mapProductResponse(
-
             Product product,
-
             ProductRatingProjection rating,
-
             ProductInventoryProjection inventory,
-
             List<ProductImage> images,
-
-            LocalDateTime currentTime
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
     ) {
 
         ProductResponse response =
@@ -1313,10 +1345,10 @@ public class ProductService {
         );
 
         response.setPricing(
-
                 mapPricing(
                         product,
-                        currentTime
+                        currentTime,
+                        settings
                 )
         );
 
@@ -1339,7 +1371,6 @@ public class ProductService {
         // Inventory information
 
         response.setAvailability(
-
                 mapAvailability(
                         product,
                         inventory
@@ -1349,11 +1380,8 @@ public class ProductService {
         // Product images
 
         populateProductImages(
-
                 response,
-
                 product,
-
                 images
         );
 
@@ -1386,59 +1414,68 @@ public class ProductService {
     // ==========================================
 
     private ProductPricingResponse mapPricing(
-
             Product product,
-
-            LocalDateTime currentTime
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
     ) {
 
         ProductPricingResponse response =
                 new ProductPricingResponse();
 
-        response.setOriginalPrice(
-
+        BigDecimal originalPrice =
                 productPricingService
-                        .getOriginalPrice(product)
-        );
+                        .getOriginalPrice(product);
 
-        response.setEffectivePrice(
-
+        BigDecimal effectiveDiscountPercentage =
                 productPricingService
-                        .getEffectivePrice(
+                        .getEffectiveDiscountPercentage(
                                 product,
-                                currentTime
-                        )
-        );
+                                currentTime,
+                                settings
+                        );
 
-        response.setDiscountPercentage(
-
-                product.getDiscountPercentage() == null
-
-                        ? ZERO
-
-                        : product.getDiscountPercentage()
-        );
-
-        response.setDiscountAmount(
-
+        BigDecimal discountAmount =
                 productPricingService
                         .calculateDiscountAmount(
                                 product,
-                                currentTime
-                        )
+                                currentTime,
+                                settings
+                        );
+
+        BigDecimal effectivePrice =
+                originalPrice.subtract(discountAmount)
+                        .setScale(
+                                2,
+                                RoundingMode.HALF_UP
+                        );
+
+        response.setOriginalPrice(
+                originalPrice
         );
+
+        response.setEffectivePrice(
+                effectivePrice
+        );
+
+        response.setDiscountPercentage(
+                effectiveDiscountPercentage
+        );
+
+        response.setDiscountAmount(
+                discountAmount
+        );
+
+        // Stored product-level activation status.
 
         response.setDiscountActive(
                 product.isDiscountActive()
         );
 
-        response.setDiscountEffective(
+        // Effective discount after applying
+        // global settings and discount schedule.
 
-                productPricingService
-                        .isDiscountEffective(
-                                product,
-                                currentTime
-                        )
+        response.setDiscountEffective(
+                effectiveDiscountPercentage.signum() > 0
         );
 
         response.setDiscountStartDate(
@@ -1449,7 +1486,9 @@ public class ProductService {
                 product.getDiscountEndDate()
         );
 
-        response.setCurrency(CURRENCY);
+        response.setCurrency(
+                settings.getCurrency()
+        );
 
         return response;
     }
@@ -1510,9 +1549,7 @@ public class ProductService {
     // ==========================================
 
     private ProductAvailabilityResponse mapAvailability(
-
             Product product,
-
             ProductInventoryProjection inventory
     ) {
 
@@ -1585,7 +1622,6 @@ public class ProductService {
         );
 
         response.setCanAddToCart(
-
                 productAvailable && inStock
         );
 
@@ -1598,11 +1634,8 @@ public class ProductService {
     // ==========================================
 
     private void populateProductImages(
-
             ProductResponse response,
-
             Product product,
-
             List<ProductImage> images
     ) {
 
@@ -1614,7 +1647,6 @@ public class ProductService {
                         )
 
                         .sorted(
-
                                 java.util.Comparator
                                         .comparingInt(
                                                 ProductImage
@@ -1720,9 +1752,7 @@ public class ProductService {
     // 40. FIND PRODUCT OR THROW
     // ==========================================
 
-    private Product findProductOrThrow(
-            Long id
-    ) {
+    private Product findProductOrThrow(Long id) {
 
         validateId(id, "Product ID");
 
@@ -1741,9 +1771,7 @@ public class ProductService {
     // 41. FIND AND LOCK PRODUCT
     // ==========================================
 
-    private Product findProductForUpdate(
-            Long id
-    ) {
+    private Product findProductForUpdate(Long id) {
 
         validateId(id, "Product ID");
 
@@ -1840,7 +1868,9 @@ public class ProductService {
     // ==========================================
 
     private void validateProductRequest(
-            ProductRequest request
+            ProductRequest request,
+            Product existingProduct,
+            ApplicationSettingSnapshot settings
     ) {
 
         if (request == null) {
@@ -1873,9 +1903,62 @@ public class ProductService {
                 "Category ID"
         );
 
-        productPricingService.validatePrice(
-                request.getPrice()
-        );
+        if (request.getPrice() == null) {
+
+            throw new IllegalArgumentException(
+                    "Product price is required"
+            );
+        }
+
+        // Always enforce the absolute technical
+        // price constraints.
+
+        if (request.getPrice().compareTo(
+                new BigDecimal("0.01")
+        ) < 0) {
+
+            throw new IllegalArgumentException(
+                    "Product price must be at least 0.01"
+            );
+        }
+
+        if (request.getPrice().compareTo(
+                new BigDecimal("9999999999.99")
+        ) > 0) {
+
+            throw new IllegalArgumentException(
+                    "Product price exceeds maximum allowed value"
+            );
+        }
+
+        if (request.getPrice()
+                .stripTrailingZeros().scale() > 2) {
+
+            throw new IllegalArgumentException(
+                    "Product price cannot have more "
+                            + "than two decimal places"
+            );
+        }
+
+        // Apply the configurable minimum price
+        // only to new products or changed prices.
+
+        boolean priceChanged =
+                existingProduct == null
+
+                        || existingProduct.getPrice() == null
+
+                        || request.getPrice().compareTo(
+                                existingProduct.getPrice()
+                        ) != 0;
+
+        if (priceChanged) {
+
+            productPricingService.validatePrice(
+                    request.getPrice(),
+                    settings
+            );
+        }
 
         if (request.getDescription() != null
                 && request.getDescription().length() > 2000) {
@@ -1910,15 +1993,10 @@ public class ProductService {
     // ==========================================
 
     private void validateSearchParameters(
-
             String keyword,
-
             Long categoryId,
-
             String brand,
-
             BigDecimal minPrice,
-
             BigDecimal maxPrice
     ) {
 
@@ -1991,9 +2069,7 @@ public class ProductService {
         }
 
         validatePagination(
-
                 pageable.getPageNumber(),
-
                 pageable.getPageSize()
         );
     }
@@ -2004,9 +2080,7 @@ public class ProductService {
     // ==========================================
 
     private void validatePagination(
-
             int page,
-
             int size
     ) {
 
@@ -2033,9 +2107,7 @@ public class ProductService {
     // ==========================================
 
     private void validateId(
-
             Long id,
-
             String fieldName
     ) {
 
@@ -2052,9 +2124,7 @@ public class ProductService {
     // 50. NORMALIZE SKU
     // ==========================================
 
-    private String normalizeSku(
-            String sku
-    ) {
+    private String normalizeSku(String sku) {
 
         if (sku == null || sku.isBlank()) {
 
@@ -2092,5 +2162,4 @@ public class ProductService {
 
         return value.trim();
     }
-
 }

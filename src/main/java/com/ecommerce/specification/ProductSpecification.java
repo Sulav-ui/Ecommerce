@@ -6,6 +6,7 @@ import java.util.Locale;
 
 import org.springframework.data.jpa.domain.Specification;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.ProductFilterRequest;
 import com.ecommerce.entity.Inventory;
 import com.ecommerce.entity.Product;
@@ -48,15 +49,11 @@ public final class ProductSpecification {
     public static Specification<Product> isAvailable() {
 
         return (root, query, cb) -> cb.and(
-
                 cb.isTrue(root.get("active")),
-
                 cb.isFalse(root.get("deleted")),
-
                 cb.isTrue(
                         root.get("category").get("active")
                 ),
-
                 cb.isFalse(
                         root.get("category").get("deleted")
                 )
@@ -69,7 +66,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasKeyword(
-            String keyword) {
+            String keyword
+    ) {
 
         return (root, query, cb) -> {
 
@@ -85,25 +83,21 @@ public final class ProductSpecification {
                     + "%";
 
             return cb.or(
-
                     cb.like(
                             cb.lower(root.<String>get("name")),
                             pattern,
                             '\\'
                     ),
-
                     cb.like(
                             cb.lower(root.<String>get("description")),
                             pattern,
                             '\\'
                     ),
-
                     cb.like(
                             cb.lower(root.<String>get("sku")),
                             pattern,
                             '\\'
                     ),
-
                     cb.like(
                             cb.lower(root.<String>get("brand")),
                             pattern,
@@ -119,7 +113,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasCategory(
-            Long categoryId) {
+            Long categoryId
+    ) {
 
         return (root, query, cb) -> {
 
@@ -140,7 +135,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasBrand(
-            String brand) {
+            String brand
+    ) {
 
         return (root, query, cb) -> {
 
@@ -161,7 +157,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasMinPrice(
-            BigDecimal minPrice) {
+            BigDecimal minPrice
+    ) {
 
         return (root, query, cb) -> {
 
@@ -182,7 +179,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasMaxPrice(
-            BigDecimal maxPrice) {
+            BigDecimal maxPrice
+    ) {
 
         return (root, query, cb) -> {
 
@@ -204,7 +202,11 @@ public final class ProductSpecification {
 
     public static Specification<Product> hasMinEffectivePrice(
             BigDecimal minPrice,
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validatePricingContext(currentTime, settings);
 
         return (root, query, cb) -> {
 
@@ -216,7 +218,8 @@ public final class ProductSpecification {
                     effectivePriceExpression(
                             root,
                             cb,
-                            currentTime
+                            currentTime,
+                            settings
                     );
 
             return cb.greaterThanOrEqualTo(
@@ -233,7 +236,11 @@ public final class ProductSpecification {
 
     public static Specification<Product> hasMaxEffectivePrice(
             BigDecimal maxPrice,
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validatePricingContext(currentTime, settings);
 
         return (root, query, cb) -> {
 
@@ -245,7 +252,8 @@ public final class ProductSpecification {
                     effectivePriceExpression(
                             root,
                             cb,
-                            currentTime
+                            currentTime,
+                            settings
                     );
 
             return cb.lessThanOrEqualTo(
@@ -261,7 +269,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasMinRating(
-            BigDecimal minRating) {
+            BigDecimal minRating
+    ) {
 
         return (root, query, cb) -> {
 
@@ -289,7 +298,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasInStock(
-            Boolean inStock) {
+            Boolean inStock
+    ) {
 
         return (root, query, cb) -> {
 
@@ -309,15 +319,15 @@ public final class ProductSpecification {
                             cb
                     );
 
-            subquery.select(inventory.<Long>get("id"));
+            subquery.select(
+                    inventory.<Long>get("id")
+            );
 
             subquery.where(
-
                     cb.equal(
                             inventory.get("product").get("id"),
                             root.get("id")
                     ),
-
                     cb.greaterThan(
                             availableQuantity,
                             0
@@ -339,7 +349,8 @@ public final class ProductSpecification {
     // ==========================================
 
     public static Specification<Product> hasLowStock(
-            Boolean lowStock) {
+            Boolean lowStock
+    ) {
 
         return (root, query, cb) -> {
 
@@ -359,20 +370,19 @@ public final class ProductSpecification {
                             cb
                     );
 
-            subquery.select(inventory.<Long>get("id"));
+            subquery.select(
+                    inventory.<Long>get("id")
+            );
 
             subquery.where(
-
                     cb.equal(
                             inventory.get("product").get("id"),
                             root.get("id")
                     ),
-
                     cb.greaterThan(
                             availableQuantity,
                             0
                     ),
-
                     cb.lessThanOrEqualTo(
                             availableQuantity,
                             inventory.<Integer>get(
@@ -397,7 +407,11 @@ public final class ProductSpecification {
 
     public static Specification<Product> hasDiscount(
             Boolean discounted,
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validatePricingContext(currentTime, settings);
 
         return (root, query, cb) -> {
 
@@ -409,7 +423,8 @@ public final class ProductSpecification {
                     effectiveDiscountPredicate(
                             root,
                             cb,
-                            currentTime
+                            currentTime,
+                            settings
                     );
 
             return discounted
@@ -426,7 +441,11 @@ public final class ProductSpecification {
     public static Specification<Product>
             hasMinDiscountPercentage(
                     BigDecimal minDiscountPercentage,
-                    LocalDateTime currentTime) {
+                    LocalDateTime currentTime,
+                    ApplicationSettingSnapshot settings
+            ) {
+
+        validatePricingContext(currentTime, settings);
 
         return (root, query, cb) -> {
 
@@ -438,7 +457,8 @@ public final class ProductSpecification {
                     effectiveDiscountPercentageExpression(
                             root,
                             cb,
-                            currentTime
+                            currentTime,
+                            settings
                     );
 
             return cb.greaterThanOrEqualTo(
@@ -455,30 +475,40 @@ public final class ProductSpecification {
 
     public static Specification<Product> withFilters(
             ProductFilterRequest filter,
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
 
         validateFilters(filter);
 
-        validateCurrentTime(currentTime);
+        validatePricingContext(currentTime, settings);
 
         return Specification.allOf(
 
                 isAvailable(),
 
-                hasKeyword(filter.getKeyword()),
+                hasKeyword(
+                        filter.getKeyword()
+                ),
 
-                hasCategory(filter.getCategoryId()),
+                hasCategory(
+                        filter.getCategoryId()
+                ),
 
-                hasBrand(filter.getBrand()),
+                hasBrand(
+                        filter.getBrand()
+                ),
 
                 hasMinEffectivePrice(
                         filter.getMinPrice(),
-                        currentTime
+                        currentTime,
+                        settings
                 ),
 
                 hasMaxEffectivePrice(
                         filter.getMaxPrice(),
-                        currentTime
+                        currentTime,
+                        settings
                 ),
 
                 hasMinRating(
@@ -495,18 +525,21 @@ public final class ProductSpecification {
 
                 hasDiscount(
                         filter.getDiscounted(),
-                        currentTime
+                        currentTime,
+                        settings
                 ),
 
                 hasMinDiscountPercentage(
                         filter.getMinDiscountPercentage(),
-                        currentTime
+                        currentTime,
+                        settings
                 ),
 
                 withSorting(
                         filter.getSortBy(),
                         filter.getSortDirection(),
-                        currentTime
+                        currentTime,
+                        settings
                 )
         );
     }
@@ -519,7 +552,11 @@ public final class ProductSpecification {
     public static Specification<Product> withSorting(
             String sortBy,
             String sortDirection,
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validatePricingContext(currentTime, settings);
 
         String field =
                 sortBy == null || sortBy.isBlank()
@@ -581,7 +618,8 @@ public final class ProductSpecification {
                                 effectivePriceExpression(
                                         root,
                                         cb,
-                                        currentTime
+                                        currentTime,
+                                        settings
                                 );
 
                         case "averageRating" ->
@@ -609,7 +647,8 @@ public final class ProductSpecification {
                                 effectiveDiscountPercentageExpression(
                                         root,
                                         cb,
-                                        currentTime
+                                        currentTime,
+                                        settings
                                 );
 
                         case "createdAt" ->
@@ -656,9 +695,34 @@ public final class ProductSpecification {
     private static Predicate effectiveDiscountPredicate(
             Root<Product> root,
             CriteriaBuilder cb,
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
 
-        validateCurrentTime(currentTime);
+        validatePricingContext(currentTime, settings);
+
+        // Global discounts disabled.
+
+        if (!settings.isProductDiscountEnabled()) {
+
+            return cb.disjunction();
+        }
+
+        BigDecimal configuredMaximum =
+                getConfiguredMaximumDiscount(settings);
+
+        if (configuredMaximum.signum() <= 0) {
+
+            return cb.disjunction();
+        }
+
+        Expression<BigDecimal> storedDiscount =
+                cb.coalesce(
+                        root.<BigDecimal>get(
+                                "discountPercentage"
+                        ),
+                        ZERO
+                );
 
         return cb.and(
 
@@ -667,57 +731,41 @@ public final class ProductSpecification {
                 ),
 
                 cb.greaterThan(
-
-                        cb.coalesce(
-                                root.<BigDecimal>get(
-                                        "discountPercentage"
-                                ),
-                                ZERO
-                        ),
-
+                        storedDiscount,
                         ZERO
                 ),
 
+                // Absolute technical limit.
+
                 cb.lessThanOrEqualTo(
-
-                        cb.coalesce(
-                                root.<BigDecimal>get(
-                                        "discountPercentage"
-                                ),
-                                ZERO
-                        ),
-
+                        storedDiscount,
                         MAX_DISCOUNT
                 ),
 
-                cb.or(
+                // Discount start date is inclusive.
 
+                cb.or(
                         cb.isNull(
                                 root.get("discountStartDate")
                         ),
-
                         cb.lessThanOrEqualTo(
-
                                 root.<LocalDateTime>get(
                                         "discountStartDate"
                                 ),
-
                                 currentTime
                         )
                 ),
 
-                cb.or(
+                // Discount end date is exclusive.
 
+                cb.or(
                         cb.isNull(
                                 root.get("discountEndDate")
                         ),
-
                         cb.greaterThan(
-
                                 root.<LocalDateTime>get(
                                         "discountEndDate"
                                 ),
-
                                 currentTime
                         )
                 )
@@ -733,21 +781,54 @@ public final class ProductSpecification {
             effectiveDiscountPercentageExpression(
                     Root<Product> root,
                     CriteriaBuilder cb,
-                    LocalDateTime currentTime) {
+                    LocalDateTime currentTime,
+                    ApplicationSettingSnapshot settings
+            ) {
+
+        validatePricingContext(currentTime, settings);
+
+        if (!settings.isProductDiscountEnabled()) {
+
+            return cb.literal(ZERO);
+        }
+
+        BigDecimal configuredMaximum =
+                getConfiguredMaximumDiscount(settings);
+
+        if (configuredMaximum.signum() <= 0) {
+
+            return cb.literal(ZERO);
+        }
+
+        Expression<BigDecimal> storedDiscount =
+                cb.coalesce(
+                        root.<BigDecimal>get(
+                                "discountPercentage"
+                        ),
+                        ZERO
+                );
+
+        // Effective discount cannot exceed
+        // the current configured maximum.
+
+        Expression<BigDecimal> cappedDiscount =
+                cb.function(
+                        "LEAST",
+                        BigDecimal.class,
+                        storedDiscount,
+                        cb.literal(configuredMaximum)
+                );
 
         return cb.<BigDecimal>selectCase()
 
                 .when(
-
                         effectiveDiscountPredicate(
                                 root,
                                 cb,
-                                currentTime
+                                currentTime,
+                                settings
                         ),
-
-                        root.<BigDecimal>get(
-                                "discountPercentage"
-                        )
+                        cappedDiscount
                 )
 
                 .otherwise(ZERO);
@@ -762,23 +843,38 @@ public final class ProductSpecification {
             effectivePriceExpression(
                     Root<Product> root,
                     CriteriaBuilder cb,
-                    LocalDateTime currentTime) {
+                    LocalDateTime currentTime,
+                    ApplicationSettingSnapshot settings
+            ) {
 
-        // Retrieve original product price.
+        validatePricingContext(currentTime, settings);
 
         Expression<BigDecimal> originalPrice =
                 root.<BigDecimal>get("price");
 
+        // Return original price when global
+        // product discounts are disabled.
 
-        // Retrieve currently effective discount percentage.
+        if (!settings.isProductDiscountEnabled()) {
+
+            return originalPrice;
+        }
+
+        if (getConfiguredMaximumDiscount(settings)
+                .signum() <= 0) {
+
+            return originalPrice;
+        }
+
+        // Retrieve effective discount percentage.
 
         Expression<BigDecimal> discountPercentage =
                 effectiveDiscountPercentageExpression(
                         root,
                         cb,
-                        currentTime
+                        currentTime,
+                        settings
                 );
-
 
         // Convert percentage into decimal multiplier.
 
@@ -788,7 +884,6 @@ public final class ProductSpecification {
                         PERCENTAGE_MULTIPLIER
                 );
 
-
         // Calculate discount amount.
 
         Expression<BigDecimal> discountAmount =
@@ -796,7 +891,6 @@ public final class ProductSpecification {
                         originalPrice,
                         discountMultiplier
                 );
-
 
         // Round discount amount to two decimal places.
 
@@ -808,26 +902,22 @@ public final class ProductSpecification {
                         cb.literal(2)
                 );
 
-
-        // Calculate maximum allowed discount.
-        // The product must retain at least $0.01.
+        // Preserve the absolute minimum selling
+        // price of $0.01.
 
         Expression<BigDecimal> maximumAllowedDiscount =
                 cb.function(
                         "GREATEST",
                         BigDecimal.class,
-
                         cb.diff(
                                 originalPrice,
                                 MINIMUM_PRODUCT_PRICE
                         ),
-
                         cb.literal(ZERO)
                 );
 
-
-        // Prevent rounded discount from exceeding
-        // the maximum allowed discount.
+        // Prevent rounding from reducing
+        // the selling price to zero.
 
         Expression<BigDecimal> safeDiscount =
                 cb.function(
@@ -836,7 +926,6 @@ public final class ProductSpecification {
                         roundedDiscount,
                         maximumAllowedDiscount
                 );
-
 
         // Ensure discount cannot be negative.
 
@@ -847,9 +936,6 @@ public final class ProductSpecification {
                         safeDiscount,
                         cb.literal(ZERO)
                 );
-
-
-        // Return corrected effective selling price.
 
         return cb.diff(
                 originalPrice,
@@ -866,7 +952,8 @@ public final class ProductSpecification {
             averageRatingExpression(
                     Root<Product> root,
                     CriteriaQuery<?> query,
-                    CriteriaBuilder cb) {
+                    CriteriaBuilder cb
+            ) {
 
         Subquery<Double> subquery =
                 query.subquery(Double.class);
@@ -881,17 +968,14 @@ public final class ProductSpecification {
         );
 
         subquery.where(
-
                 cb.equal(
                         review.get("product").get("id"),
                         root.get("id")
                 ),
-
                 cb.equal(
                         review.get("reviewStatus"),
                         ReviewStatus.APPROVED
                 ),
-
                 cb.isFalse(
                         review.get("deleted")
                 )
@@ -912,7 +996,8 @@ public final class ProductSpecification {
             totalReviewsExpression(
                     Root<Product> root,
                     CriteriaQuery<?> query,
-                    CriteriaBuilder cb) {
+                    CriteriaBuilder cb
+            ) {
 
         Subquery<Long> subquery =
                 query.subquery(Long.class);
@@ -925,17 +1010,14 @@ public final class ProductSpecification {
         );
 
         subquery.where(
-
                 cb.equal(
                         review.get("product").get("id"),
                         root.get("id")
                 ),
-
                 cb.equal(
                         review.get("reviewStatus"),
                         ReviewStatus.APPROVED
                 ),
-
                 cb.isFalse(
                         review.get("deleted")
                 )
@@ -955,12 +1037,11 @@ public final class ProductSpecification {
     private static Expression<Integer>
             availableQuantityExpression(
                     Root<Inventory> inventory,
-                    CriteriaBuilder cb) {
+                    CriteriaBuilder cb
+            ) {
 
         return cb.diff(
-
                 inventory.<Integer>get("totalQuantity"),
-
                 inventory.<Integer>get("reservedQuantity")
         );
     }
@@ -974,7 +1055,8 @@ public final class ProductSpecification {
             productAvailableQuantityExpression(
                     Root<Product> root,
                     CriteriaQuery<?> query,
-                    CriteriaBuilder cb) {
+                    CriteriaBuilder cb
+            ) {
 
         Subquery<Integer> subquery =
                 query.subquery(Integer.class);
@@ -983,7 +1065,6 @@ public final class ProductSpecification {
                 subquery.from(Inventory.class);
 
         subquery.select(
-
                 availableQuantityExpression(
                         inventory,
                         cb
@@ -991,7 +1072,6 @@ public final class ProductSpecification {
         );
 
         subquery.where(
-
                 cb.equal(
                         inventory.get("product").get("id"),
                         root.get("id")
@@ -1010,7 +1090,8 @@ public final class ProductSpecification {
     // ==========================================
 
     private static void validateFilters(
-            ProductFilterRequest filter) {
+            ProductFilterRequest filter
+    ) {
 
         if (filter == null) {
 
@@ -1110,7 +1191,8 @@ public final class ProductSpecification {
     // ==========================================
 
     private static void validateCurrentTime(
-            LocalDateTime currentTime) {
+            LocalDateTime currentTime
+    ) {
 
         if (currentTime == null) {
 
@@ -1126,11 +1208,72 @@ public final class ProductSpecification {
     // ==========================================
 
     private static String escapeLike(
-            String value) {
+            String value
+    ) {
 
         return value.replace("\\", "\\\\")
                 .replace("%", "\\%")
                 .replace("_", "\\_");
     }
 
+
+    // ==========================================
+    // 26. VALIDATE CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    private static void validateSettings(
+            ApplicationSettingSnapshot settings
+    ) {
+
+        if (settings == null) {
+
+            throw new IllegalStateException(
+                    "Application configuration snapshot is required"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 27. GET CONFIGURED MAXIMUM DISCOUNT
+    // ==========================================
+
+    private static BigDecimal getConfiguredMaximumDiscount(
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateSettings(settings);
+
+        BigDecimal maximumDiscount =
+                settings.getMaxProductDiscountPercentage();
+
+        if (maximumDiscount == null
+                || maximumDiscount.signum() < 0
+                || maximumDiscount.compareTo(MAX_DISCOUNT) > 0
+                || maximumDiscount.stripTrailingZeros().scale() > 2) {
+
+            throw new IllegalStateException(
+                    "Invalid maximum product discount configuration"
+            );
+        }
+
+        return maximumDiscount;
+    }
+
+
+    // ==========================================
+    // 28. VALIDATE COMPLETE PRICING CONTEXT
+    // ==========================================
+
+    private static void validatePricingContext(
+            LocalDateTime currentTime,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateCurrentTime(currentTime);
+
+        validateSettings(settings);
+
+        getConfiguredMaximumDiscount(settings);
+    }
 }

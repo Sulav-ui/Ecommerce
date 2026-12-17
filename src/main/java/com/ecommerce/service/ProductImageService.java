@@ -1,8 +1,6 @@
 package com.ecommerce.service;
 
 import java.net.URI;
-import java.time.LocalDateTime;
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -12,15 +10,16 @@ import java.util.Map;
 import java.util.Set;
 
 import org.springframework.http.HttpStatus;
-
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ecommerce.dto.ApplicationSettingSnapshot;
 import com.ecommerce.dto.ProductImageRequest;
 import com.ecommerce.dto.ProductImageUpdateRequest;
 import com.ecommerce.dto.ProductImageOrderRequest;
 import com.ecommerce.dto.ProductImageResponse;
+import com.ecommerce.dto.StoredImageResponse;
 
 import com.ecommerce.entity.Product;
 import com.ecommerce.entity.ProductImage;
@@ -30,21 +29,13 @@ import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.repository.ProductImageRepository;
 
-import com.ecommerce.dto.StoredImageResponse;
-
-import org.springframework.transaction.support.TransactionSynchronizationManager;
-
-
 @Service
 @Transactional(readOnly = true)
 public class ProductImageService {
 
-
     // ==========================================
     // 1. CONSTANTS
     // ==========================================
-
-    private static final int MAX_IMAGES_PER_PRODUCT = 10;
 
     private static final int MAX_IMAGE_URL_LENGTH = 1000;
 
@@ -59,21 +50,29 @@ public class ProductImageService {
 
     private final ProductImageRepository productImageRepository;
 
+    private final ApplicationSettingService applicationSettingService;
+
+    private final ProductConfigurationService productConfigurationService;
+
 
     // ==========================================
     // 3. CONSTRUCTOR
     // ==========================================
 
     public ProductImageService(
-
             ProductRepository productRepository,
-
-            ProductImageRepository productImageRepository
+            ProductImageRepository productImageRepository,
+            ApplicationSettingService applicationSettingService,
+            ProductConfigurationService productConfigurationService
     ) {
 
         this.productRepository = productRepository;
 
         this.productImageRepository = productImageRepository;
+
+        this.applicationSettingService = applicationSettingService;
+
+        this.productConfigurationService = productConfigurationService;
     }
 
 
@@ -83,9 +82,7 @@ public class ProductImageService {
 
     @Transactional
     public ProductImageResponse addProductImage(
-
             Long productId,
-
             ProductImageRequest request
     ) {
 
@@ -102,37 +99,29 @@ public class ProductImageService {
         List<ProductImage> images =
                 findImagesForUpdate(productId);
 
-        validateImageLimit(images);
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        validateImageLimit(images, settings);
 
         String imageUrl =
-                validateImageUrl(
-                        request.getImageUrl()
-                );
+                validateImageUrl(request.getImageUrl());
 
-        validateDuplicateImageUrl(
-                images,
-                imageUrl
-        );
+        validateDuplicateImageUrl(images, imageUrl);
 
         String altText =
-                normalizeAltText(
-                        request.getAltText()
-                );
+                normalizeAltText(request.getAltText());
 
         int displayOrder =
                 resolveDisplayOrder(
-
                         request.getDisplayOrder(),
-
                         images.size()
                 );
 
         boolean makePrimary =
-                images.isEmpty()
-                        || request.isPrimaryImage();
+                images.isEmpty() || request.isPrimaryImage();
 
-        ProductImage image =
-                new ProductImage();
+        ProductImage image = new ProductImage();
 
         image.setProduct(product);
 
@@ -146,162 +135,135 @@ public class ProductImageService {
 
         image.setDisplayOrder(displayOrder);
 
-        images.add(
-                displayOrder,
-                image
-        );
+        images.add(displayOrder, image);
 
         normalizeDisplayOrders(images);
 
         if (makePrimary) {
 
-            assignPrimaryImage(
-                    images,
-                    image
-            );
+            assignPrimaryImage(images, image);
         }
 
         ensurePrimaryImageExists(images);
 
-        persistGallery(
-                product,
-                images
-        );
+        persistGallery(product, images);
 
         return mapToResponse(image);
     }
-    
-    
- // ==========================================
- // REGISTER UPLOADED PRODUCT IMAGE
- // ==========================================
 
- @Transactional
- public ProductImageResponse registerUploadedImage(
 
-         Long productId,
+    // ==========================================
+    // 4.1 REGISTER UPLOADED PRODUCT IMAGE
+    // ==========================================
 
-         StoredImageResponse storedImage,
+    @Transactional
+    public ProductImageResponse registerUploadedImage(
+            Long productId,
+            StoredImageResponse storedImage,
+            String altText,
+            boolean primaryImage,
+            Integer displayOrder
+    ) {
 
-         String altText,
+        if (storedImage == null
 
-         boolean primaryImage,
+                || storedImage.getStorageKey() == null
 
-         Integer displayOrder
- ) {
+                || storedImage.getStorageKey().isBlank()
 
-     if (storedImage == null
+                || storedImage.getImageUrl() == null
 
-             || storedImage.getStorageKey() == null
+                || storedImage.getImageUrl().isBlank()) {
 
-             || storedImage.getStorageKey().isBlank()
+            throw new IllegalArgumentException(
+                    "Stored image information is required"
+            );
+        }
 
-             || storedImage.getImageUrl() == null
+        Product product =
+                findProductForUpdate(productId);
 
-             || storedImage.getImageUrl().isBlank()) {
+        List<ProductImage> images =
+                findImagesForUpdate(productId);
 
-         throw new IllegalArgumentException(
-                 "Stored image information is required"
-         );
-     }
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
-     Product product =
-             findProductForUpdate(productId);
+        validateImageLimit(images, settings);
 
-     List<ProductImage> images =
-             findImagesForUpdate(productId);
+        validateDuplicateImageUrl(
+                images,
+                storedImage.getImageUrl()
+        );
 
-     validateImageLimit(images);
+        if (productImageRepository.existsByStorageKey(
+                storedImage.getStorageKey()
+        )) {
 
-     validateDuplicateImageUrl(
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Image storage key already exists"
+            );
+        }
 
-             images,
+        int position =
+                resolveDisplayOrder(
+                        displayOrder,
+                        images.size()
+                );
 
-             storedImage.getImageUrl()
-     );
+        boolean makePrimary =
+                images.isEmpty() || primaryImage;
 
-     if (productImageRepository.existsByStorageKey(
-             storedImage.getStorageKey()
-     )) {
+        ProductImage image = new ProductImage();
 
-         throw new ResponseStatusException(
+        image.setProduct(product);
 
-                 HttpStatus.CONFLICT,
+        image.setImageUrl(
+                storedImage.getImageUrl()
+        );
 
-                 "Image storage key already exists"
-         );
-     }
+        image.setStorageKey(
+                storedImage.getStorageKey()
+        );
 
-     int position =
-             resolveDisplayOrder(
+        image.setOriginalFilename(
+                storedImage.getOriginalFilename()
+        );
 
-                     displayOrder,
+        image.setContentType(
+                storedImage.getContentType()
+        );
 
-                     images.size()
-             );
+        image.setFileSize(
+                storedImage.getFileSize()
+        );
 
-     boolean makePrimary =
-             images.isEmpty() || primaryImage;
+        image.setAltText(
+                normalizeAltText(altText)
+        );
 
-     ProductImage image =
-             new ProductImage();
+        image.setDisplayOrder(position);
 
-     image.setProduct(product);
+        image.setPrimaryImage(false);
 
-     image.setImageUrl(
-             storedImage.getImageUrl()
-     );
+        image.setDeleted(false);
 
-     image.setStorageKey(
-             storedImage.getStorageKey()
-     );
+        images.add(position, image);
 
-     image.setOriginalFilename(
-             storedImage.getOriginalFilename()
-     );
+        normalizeDisplayOrders(images);
 
-     image.setContentType(
-             storedImage.getContentType()
-     );
+        if (makePrimary) {
 
-     image.setFileSize(
-             storedImage.getFileSize()
-     );
+            assignPrimaryImage(images, image);
+        }
 
-     image.setAltText(
-             normalizeAltText(altText)
-     );
+        ensurePrimaryImageExists(images);
 
-     image.setDisplayOrder(position);
+        persistGallery(product, images);
 
-     image.setPrimaryImage(false);
-
-     image.setDeleted(false);
-
-     images.add(
-             position,
-             image
-     );
-
-     normalizeDisplayOrders(images);
-
-     if (makePrimary) {
-
-         assignPrimaryImage(
-                 images,
-                 image
-         );
-     }
-
-     ensurePrimaryImageExists(images);
-
-     persistGallery(
-             product,
-             images
-     );
-
-     return mapToResponse(image);
- }
+        return mapToResponse(image);
+    }
 
 
     // ==========================================
@@ -333,18 +295,13 @@ public class ProductImageService {
     // ==========================================
 
     public ProductImageResponse getProductImageById(
-
             Long productId,
-
             Long imageId
     ) {
 
         findProductOrThrow(productId);
 
-        validateId(
-                imageId,
-                "Image ID"
-        );
+        validateId(imageId, "Image ID");
 
         ProductImage image =
                 productImageRepository
@@ -354,9 +311,7 @@ public class ProductImageService {
                                 productId
                         )
 
-                        .orElseThrow(() ->
-                                imageNotFound()
-                        );
+                        .orElseThrow(this::imageNotFound);
 
         return mapToResponse(image);
     }
@@ -366,18 +321,15 @@ public class ProductImageService {
     // 7. GET PUBLIC PRODUCT IMAGES
     // ==========================================
 
-    public List<ProductImageResponse>
-            getPublicProductImages(
-                    Long productId
-            ) {
+    public List<ProductImageResponse> getPublicProductImages(
+            Long productId
+    ) {
 
         findPublicProductOrThrow(productId);
 
         return productImageRepository
 
-                .findPublicImagesByProductId(
-                        productId
-                )
+                .findPublicImagesByProductId(productId)
 
                 .stream()
 
@@ -406,9 +358,7 @@ public class ProductImageService {
                                 productId
                         )
 
-                        .orElseThrow(() ->
-                                imageNotFound()
-                        );
+                        .orElseThrow(this::imageNotFound);
 
         return mapToResponse(image);
     }
@@ -427,13 +377,9 @@ public class ProductImageService {
         ProductImage image =
                 productImageRepository
 
-                        .findPublicPrimaryImage(
-                                productId
-                        )
+                        .findPublicPrimaryImage(productId)
 
-                        .orElseThrow(() ->
-                                imageNotFound()
-                        );
+                        .orElseThrow(this::imageNotFound);
 
         return mapToPublicResponse(image);
     }
@@ -445,11 +391,8 @@ public class ProductImageService {
 
     @Transactional
     public ProductImageResponse updateProductImage(
-
             Long productId,
-
             Long imageId,
-
             ProductImageUpdateRequest request
     ) {
 
@@ -467,23 +410,19 @@ public class ProductImageService {
                 findImagesForUpdate(productId);
 
         ProductImage image =
-                findImageInGallery(
-                        images,
-                        imageId
-                );
+                findImageInGallery(images, imageId);
 
         // Update alternative text.
+
         if (request.getAltText() != null) {
 
             image.setAltText(
-
-                    normalizeAltText(
-                            request.getAltText()
-                    )
+                    normalizeAltText(request.getAltText())
             );
         }
 
         // Update display position.
+
         if (request.getDisplayOrder() != null) {
 
             int requestedPosition =
@@ -500,29 +439,20 @@ public class ProductImageService {
 
             images.remove(image);
 
-            images.add(
-                    requestedPosition,
-                    image
-            );
+            images.add(requestedPosition, image);
         }
 
         normalizeDisplayOrders(images);
 
         // Update primary image status.
-        if (Boolean.TRUE.equals(
-                request.getPrimaryImage()
-        )) {
 
-            assignPrimaryImage(
-                    images,
-                    image
-            );
+        if (Boolean.TRUE.equals(request.getPrimaryImage())) {
+
+            assignPrimaryImage(images, image);
 
         } else if (
 
-                Boolean.FALSE.equals(
-                        request.getPrimaryImage()
-                )
+                Boolean.FALSE.equals(request.getPrimaryImage())
 
                 && image.isPrimaryImage()
         ) {
@@ -530,32 +460,23 @@ public class ProductImageService {
             ProductImage replacement =
                     images.stream()
 
-                            .filter(candidate ->
-                                    candidate != image
-                            )
+                            .filter(candidate -> candidate != image)
 
                             .findFirst()
 
                             .orElseThrow(() ->
-
                                     new IllegalArgumentException(
                                             "The only product image "
                                             + "must remain primary"
                                     )
                             );
 
-            assignPrimaryImage(
-                    images,
-                    replacement
-            );
+            assignPrimaryImage(images, replacement);
         }
 
         ensurePrimaryImageExists(images);
 
-        persistGallery(
-                product,
-                images
-        );
+        persistGallery(product, images);
 
         return mapToResponse(image);
     }
@@ -567,9 +488,7 @@ public class ProductImageService {
 
     @Transactional
     public ProductImageResponse setPrimaryImage(
-
             Long productId,
-
             Long imageId
     ) {
 
@@ -580,20 +499,11 @@ public class ProductImageService {
                 findImagesForUpdate(productId);
 
         ProductImage image =
-                findImageInGallery(
-                        images,
-                        imageId
-                );
+                findImageInGallery(images, imageId);
 
-        assignPrimaryImage(
-                images,
-                image
-        );
+        assignPrimaryImage(images, image);
 
-        persistGallery(
-                product,
-                images
-        );
+        persistGallery(product, images);
 
         return mapToResponse(image);
     }
@@ -605,9 +515,7 @@ public class ProductImageService {
 
     @Transactional
     public List<ProductImageResponse> reorderImages(
-
             Long productId,
-
             ProductImageOrderRequest request
     ) {
 
@@ -631,22 +539,14 @@ public class ProductImageService {
         List<Long> requestedIds =
                 request.getImageIds();
 
-        validateReorderRequest(
-
-                images,
-
-                requestedIds
-        );
+        validateReorderRequest(images, requestedIds);
 
         Map<Long, ProductImage> imageMap =
                 new HashMap<>();
 
         for (ProductImage image : images) {
 
-            imageMap.put(
-                    image.getId(),
-                    image
-            );
+            imageMap.put(image.getId(), image);
         }
 
         List<ProductImage> reorderedImages =
@@ -654,25 +554,14 @@ public class ProductImageService {
 
         for (Long imageId : requestedIds) {
 
-            reorderedImages.add(
-                    imageMap.get(imageId)
-            );
+            reorderedImages.add(imageMap.get(imageId));
         }
 
-        normalizeDisplayOrders(
-                reorderedImages
-        );
+        normalizeDisplayOrders(reorderedImages);
 
-        ensurePrimaryImageExists(
-                reorderedImages
-        );
+        ensurePrimaryImageExists(reorderedImages);
 
-        persistGallery(
-
-                product,
-
-                reorderedImages
-        );
+        persistGallery(product, reorderedImages);
 
         return reorderedImages
 
@@ -690,9 +579,7 @@ public class ProductImageService {
 
     @Transactional
     public void deleteProductImage(
-
             Long productId,
-
             Long imageId
     ) {
 
@@ -703,16 +590,11 @@ public class ProductImageService {
                 findImagesForUpdate(productId);
 
         ProductImage image =
-                findImageInGallery(
-                        images,
-                        imageId
-                );
+                findImageInGallery(images, imageId);
 
         image.softDelete();
 
-        productImageRepository.saveAndFlush(
-                image
-        );
+        productImageRepository.saveAndFlush(image);
 
         images.remove(image);
 
@@ -720,10 +602,7 @@ public class ProductImageService {
 
         ensurePrimaryImageExists(images);
 
-        persistGallery(
-                product,
-                images
-        );
+        persistGallery(product, images);
     }
 
 
@@ -747,15 +626,11 @@ public class ProductImageService {
             image.softDelete();
         }
 
-        productImageRepository.saveAllAndFlush(
-                images
-        );
+        productImageRepository.saveAllAndFlush(images);
 
         product.setImageUrl(null);
 
-        productRepository.saveAndFlush(
-                product
-        );
+        productRepository.saveAndFlush(product);
     }
 
 
@@ -771,9 +646,7 @@ public class ProductImageService {
 
         return productImageRepository
 
-                .countByProductIdAndDeletedFalse(
-                        productId
-                );
+                .countByProductIdAndDeletedFalse(productId);
     }
 
 
@@ -785,9 +658,27 @@ public class ProductImageService {
             Long productId
     ) {
 
-        return countProductImages(productId)
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
 
-                < MAX_IMAGES_PER_PRODUCT;
+        return canAddMoreImages(productId, settings);
+    }
+
+
+    public boolean canAddMoreImages(
+            Long productId,
+            ApplicationSettingSnapshot settings
+    ) {
+
+        validateSettings(settings);
+
+        long currentImageCount =
+                countProductImages(productId);
+
+        return productConfigurationService.canAddProductImage(
+                currentImageCount,
+                settings
+        );
     }
 
 
@@ -799,19 +690,13 @@ public class ProductImageService {
             Long productId
     ) {
 
-        validateId(
-                productId,
-                "Product ID"
-        );
+        validateId(productId, "Product ID");
 
         return productRepository
 
-                .findByIdAndDeletedFalse(
-                        productId
-                )
+                .findByIdAndDeletedFalse(productId)
 
                 .orElseThrow(() ->
-
                         new ProductNotFoundException(
                                 "Product not found"
                         )
@@ -827,19 +712,13 @@ public class ProductImageService {
             Long productId
     ) {
 
-        validateId(
-                productId,
-                "Product ID"
-        );
+        validateId(productId, "Product ID");
 
         return productRepository
 
-                .findByIdAndDeletedFalseForUpdate(
-                        productId
-                )
+                .findByIdAndDeletedFalseForUpdate(productId)
 
                 .orElseThrow(() ->
-
                         new ProductNotFoundException(
                                 "Product not found"
                         )
@@ -855,10 +734,7 @@ public class ProductImageService {
             Long productId
     ) {
 
-        validateId(
-                productId,
-                "Product ID"
-        );
+        validateId(productId, "Product ID");
 
         return productRepository
 
@@ -867,7 +743,6 @@ public class ProductImageService {
                 )
 
                 .orElseThrow(() ->
-
                         new ProductNotFoundException(
                                 "Product not found"
                         )
@@ -885,16 +760,11 @@ public class ProductImageService {
 
         List<ProductImage> images =
                 new ArrayList<>(
-
                         productImageRepository
-                                .findImagesForUpdate(
-                                        productId
-                                )
+                                .findImagesForUpdate(productId)
                 );
 
-        images.sort(
-                imageComparator()
-        );
+        images.sort(imageComparator());
 
         return images;
     }
@@ -905,31 +775,21 @@ public class ProductImageService {
     // ==========================================
 
     private ProductImage findImageInGallery(
-
             List<ProductImage> images,
-
             Long imageId
     ) {
 
-        validateId(
-                imageId,
-                "Image ID"
-        );
+        validateId(imageId, "Image ID");
 
         return images.stream()
 
                 .filter(image ->
-
-                        imageId.equals(
-                                image.getId()
-                        )
+                        imageId.equals(image.getId())
                 )
 
                 .findFirst()
 
-                .orElseThrow(() ->
-                        imageNotFound()
-                );
+                .orElseThrow(this::imageNotFound);
     }
 
 
@@ -938,22 +798,44 @@ public class ProductImageService {
     // ==========================================
 
     private void validateImageLimit(
-            List<ProductImage> images
+            List<ProductImage> images,
+            ApplicationSettingSnapshot settings
     ) {
 
-        if (images.size() >= MAX_IMAGES_PER_PRODUCT) {
+        validateSettings(settings);
+
+        if (images == null) {
+
+            throw new IllegalArgumentException(
+                    "Product image gallery is required"
+            );
+        }
+
+        // Preserve the existing HTTP 409 response
+        // when the configured image limit is reached.
+
+        if (!productConfigurationService.canAddProductImage(
+                images.size(),
+                settings
+        )) {
+
+            int maximumImages =
+                    productConfigurationService
+                            .getMaximumProductImages(settings);
 
             throw new ResponseStatusException(
-
                     HttpStatus.CONFLICT,
-
                     "A product cannot have more than "
-
-                            + MAX_IMAGES_PER_PRODUCT
-
+                            + maximumImages
                             + " images"
             );
         }
+
+        productConfigurationService.validateProductImageCapacity(
+                images.size(),
+                1,
+                settings
+        );
     }
 
 
@@ -962,9 +844,7 @@ public class ProductImageService {
     // ==========================================
 
     private void validateDuplicateImageUrl(
-
             List<ProductImage> images,
-
             String imageUrl
     ) {
 
@@ -972,20 +852,14 @@ public class ProductImageService {
                 images.stream()
 
                         .anyMatch(image ->
-
-                                imageUrl.equals(
-                                        image.getImageUrl()
-                                )
+                                imageUrl.equals(image.getImageUrl())
                         );
 
         if (duplicate) {
 
             throw new ResponseStatusException(
-
                     HttpStatus.CONFLICT,
-
-                    "Image URL already exists "
-                            + "for this product"
+                    "Image URL already exists for this product"
             );
         }
     }
@@ -999,8 +873,7 @@ public class ProductImageService {
             String imageUrl
     ) {
 
-        if (imageUrl == null
-                || imageUrl.isBlank()) {
+        if (imageUrl == null || imageUrl.isBlank()) {
 
             throw new IllegalArgumentException(
                     "Image URL is required"
@@ -1010,14 +883,11 @@ public class ProductImageService {
         String normalizedUrl =
                 imageUrl.trim();
 
-        if (normalizedUrl.length()
-                > MAX_IMAGE_URL_LENGTH) {
+        if (normalizedUrl.length() > MAX_IMAGE_URL_LENGTH) {
 
             throw new IllegalArgumentException(
                     "Image URL must not exceed "
-
                             + MAX_IMAGE_URL_LENGTH
-
                             + " characters"
             );
         }
@@ -1047,8 +917,7 @@ public class ProductImageService {
                 )) {
 
             throw new IllegalArgumentException(
-                    "Only HTTP and HTTPS image URLs "
-                            + "are supported"
+                    "Only HTTP and HTTPS image URLs are supported"
             );
         }
 
@@ -1075,8 +944,7 @@ public class ProductImageService {
             String altText
     ) {
 
-        if (altText == null
-                || altText.isBlank()) {
+        if (altText == null || altText.isBlank()) {
 
             return null;
         }
@@ -1084,14 +952,11 @@ public class ProductImageService {
         String normalizedText =
                 altText.trim();
 
-        if (normalizedText.length()
-                > MAX_ALT_TEXT_LENGTH) {
+        if (normalizedText.length() > MAX_ALT_TEXT_LENGTH) {
 
             throw new IllegalArgumentException(
                     "Alternative text must not exceed "
-
                             + MAX_ALT_TEXT_LENGTH
-
                             + " characters"
             );
         }
@@ -1105,9 +970,7 @@ public class ProductImageService {
     // ==========================================
 
     private int resolveDisplayOrder(
-
             Integer requestedOrder,
-
             int currentImageCount
     ) {
 
@@ -1122,7 +985,6 @@ public class ProductImageService {
 
             throw new IllegalArgumentException(
                     "Display order must be between 0 and "
-
                             + currentImageCount
             );
         }
@@ -1139,15 +1001,9 @@ public class ProductImageService {
             List<ProductImage> images
     ) {
 
-        for (int index = 0;
+        for (int index = 0; index < images.size(); index++) {
 
-                index < images.size();
-
-                index++) {
-
-            images.get(index)
-
-                    .setDisplayOrder(index);
+            images.get(index).setDisplayOrder(index);
         }
     }
 
@@ -1157,9 +1013,7 @@ public class ProductImageService {
     // ==========================================
 
     private void assignPrimaryImage(
-
             List<ProductImage> images,
-
             ProductImage selectedImage
     ) {
 
@@ -1193,20 +1047,13 @@ public class ProductImageService {
         ProductImage primaryImage =
                 images.stream()
 
-                        .filter(
-                                ProductImage::isPrimaryImage
-                        )
+                        .filter(ProductImage::isPrimaryImage)
 
                         .findFirst()
 
-                        .orElse(
-                                images.get(0)
-                        );
+                        .orElse(images.get(0));
 
-        assignPrimaryImage(
-                images,
-                primaryImage
-        );
+        assignPrimaryImage(images, primaryImage);
     }
 
 
@@ -1215,30 +1062,22 @@ public class ProductImageService {
     // ==========================================
 
     private void synchronizeProductImageUrl(
-
             Product product,
-
             List<ProductImage> images
     ) {
 
         String primaryImageUrl =
                 images.stream()
 
-                        .filter(
-                                ProductImage::isPrimaryImage
-                        )
+                        .filter(ProductImage::isPrimaryImage)
 
-                        .map(
-                                ProductImage::getImageUrl
-                        )
+                        .map(ProductImage::getImageUrl)
 
                         .findFirst()
 
                         .orElse(null);
 
-        product.setImageUrl(
-                primaryImageUrl
-        );
+        product.setImageUrl(primaryImageUrl);
     }
 
 
@@ -1247,9 +1086,7 @@ public class ProductImageService {
     // ==========================================
 
     private void persistGallery(
-
             Product product,
-
             List<ProductImage> images
     ) {
 
@@ -1259,9 +1096,7 @@ public class ProductImageService {
         ProductImage selectedPrimary =
                 images.stream()
 
-                        .filter(
-                                ProductImage::isPrimaryImage
-                        )
+                        .filter(ProductImage::isPrimaryImage)
 
                         .findFirst()
 
@@ -1272,9 +1107,7 @@ public class ProductImageService {
             image.removePrimaryStatus();
         }
 
-        productImageRepository.saveAllAndFlush(
-                images
-        );
+        productImageRepository.saveAllAndFlush(images);
 
         if (selectedPrimary != null) {
 
@@ -1285,16 +1118,9 @@ public class ProductImageService {
             );
         }
 
-        synchronizeProductImageUrl(
+        synchronizeProductImageUrl(product, images);
 
-                product,
-
-                images
-        );
-
-        productRepository.saveAndFlush(
-                product
-        );
+        productRepository.saveAndFlush(product);
     }
 
 
@@ -1303,14 +1129,11 @@ public class ProductImageService {
     // ==========================================
 
     private void validateReorderRequest(
-
             List<ProductImage> images,
-
             List<Long> requestedIds
     ) {
 
-        if (requestedIds.size()
-                != images.size()) {
+        if (requestedIds.size() != images.size()) {
 
             throw new IllegalArgumentException(
                     "Reorder request must contain "
@@ -1320,19 +1143,13 @@ public class ProductImageService {
 
         for (Long imageId : requestedIds) {
 
-            validateId(
-                    imageId,
-                    "Image ID"
-            );
+            validateId(imageId, "Image ID");
         }
 
         Set<Long> uniqueIds =
-                new HashSet<>(
-                        requestedIds
-                );
+                new HashSet<>(requestedIds);
 
-        if (uniqueIds.size()
-                != requestedIds.size()) {
+        if (uniqueIds.size() != requestedIds.size()) {
 
             throw new IllegalArgumentException(
                     "Duplicate image IDs are not allowed"
@@ -1344,16 +1161,13 @@ public class ProductImageService {
 
         for (ProductImage image : images) {
 
-            existingIds.add(
-                    image.getId()
-            );
+            existingIds.add(image.getId());
         }
 
         if (!existingIds.equals(uniqueIds)) {
 
             throw new IllegalArgumentException(
-                    "One or more images do not belong "
-                            + "to this product"
+                    "One or more images do not belong to this product"
             );
         }
     }
@@ -1367,13 +1181,10 @@ public class ProductImageService {
 
         return Comparator
 
-                .comparingInt(
-                        ProductImage::getDisplayOrder
-                )
+                .comparingInt(ProductImage::getDisplayOrder)
 
                 .thenComparing(
                         ProductImage::getId,
-
                         Comparator.nullsLast(
                                 Comparator.naturalOrder()
                         )
@@ -1392,9 +1203,7 @@ public class ProductImageService {
         ProductImageResponse response =
                 new ProductImageResponse();
 
-        response.setId(
-                image.getId()
-        );
+        response.setId(image.getId());
 
         response.setProductId(
                 image.getProduct().getId()
@@ -1463,9 +1272,7 @@ public class ProductImageService {
         ProductImageResponse response =
                 new ProductImageResponse();
 
-        response.setId(
-                image.getId()
-        );
+        response.setId(image.getId());
 
         response.setProductId(
                 image.getProduct().getId()
@@ -1502,9 +1309,7 @@ public class ProductImageService {
     private ResponseStatusException imageNotFound() {
 
         return new ResponseStatusException(
-
                 HttpStatus.NOT_FOUND,
-
                 "Product image not found"
         );
     }
@@ -1515,21 +1320,68 @@ public class ProductImageService {
     // ==========================================
 
     private void validateId(
-
             Long id,
-
             String fieldName
     ) {
 
         if (id == null || id <= 0) {
 
             throw new IllegalArgumentException(
-
-                    fieldName
-
-                            + " must be positive"
+                    fieldName + " must be positive"
             );
         }
     }
 
+
+    // ==========================================
+    // 38. VALIDATE CONFIGURATION SNAPSHOT
+    // ==========================================
+
+    private void validateSettings(
+            ApplicationSettingSnapshot settings
+    ) {
+
+        if (settings == null) {
+
+            throw new IllegalStateException(
+                    "Application configuration snapshot is required"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 39. GET MAXIMUM PRODUCT IMAGE LIMIT
+    // ==========================================
+
+    public int getMaximumProductImages() {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        return productConfigurationService
+                .getMaximumProductImages(settings);
+    }
+
+
+    // ==========================================
+    // 40. GET REMAINING PRODUCT IMAGE CAPACITY
+    // ==========================================
+
+    public long getRemainingImageCapacity(
+            Long productId
+    ) {
+
+        ApplicationSettingSnapshot settings =
+                applicationSettingService.getSnapshot();
+
+        long currentImageCount =
+                countProductImages(productId);
+
+        return productConfigurationService
+                .getRemainingImageCapacity(
+                        currentImageCount,
+                        settings
+                );
+    }
 }
