@@ -22,6 +22,7 @@ import com.ecommerce.dto.RefundRequest;
 import com.ecommerce.dto.PaymentRefundResponse;
 
 import com.ecommerce.entity.Order;
+import com.ecommerce.entity.OrderCancellation;
 import com.ecommerce.entity.Payment;
 import com.ecommerce.entity.PaymentRefund;
 import com.ecommerce.entity.PaymentTransaction;
@@ -29,6 +30,7 @@ import com.ecommerce.entity.PaymentTransaction;
 import com.ecommerce.enums.PaymentStatus;
 import com.ecommerce.enums.PaymentTransactionStatus;
 import com.ecommerce.enums.RefundStatus;
+import com.ecommerce.enums.OrderCancellationStatus;
 
 import com.ecommerce.exception.IdempotencyConflictException;
 import com.ecommerce.exception.InvalidPaymentStatusException;
@@ -38,11 +40,15 @@ import com.ecommerce.exception.PaymentNotFoundException;
 import com.ecommerce.exception.PaymentProcessingException;
 import com.ecommerce.exception.PaymentTransactionNotFoundException;
 import com.ecommerce.exception.PaymentRefundNotFoundException;
+import com.ecommerce.exception.OrderCancellationNotFoundException;
+import com.ecommerce.exception.OrderCancellationNotAllowedException;
 
 import com.ecommerce.repository.OrderRepository;
 import com.ecommerce.repository.PaymentRepository;
 import com.ecommerce.repository.PaymentRefundRepository;
 import com.ecommerce.repository.PaymentTransactionRepository;
+import com.ecommerce.repository.OrderCancellationRepository;
+import com.ecommerce.repository.ShipmentRepository;
 
 import com.ecommerce.event.PaymentNotificationPublisher;
 
@@ -64,13 +70,18 @@ public class RefundTransactionService {
     private final PaymentNotificationPublisher
             paymentNotificationPublisher;
 
+    private final OrderCancellationRepository
+            orderCancellationRepository;
+
+    private final CancellationValidationService
+            cancellationValidationService;
+
+    private final ShipmentRepository shipmentRepository;
+
     private static final Set<RefundStatus>
             COMMITTED_REFUND_STATUSES = Set.of(
-
                     RefundStatus.INITIATED,
-
                     RefundStatus.PENDING,
-
                     RefundStatus.SUCCESS
             );
 
@@ -84,7 +95,10 @@ public class RefundTransactionService {
             PaymentRepository paymentRepository,
             PaymentTransactionRepository paymentTransactionRepository,
             PaymentRefundRepository paymentRefundRepository,
-            PaymentNotificationPublisher paymentNotificationPublisher) {
+            PaymentNotificationPublisher paymentNotificationPublisher,
+            OrderCancellationRepository orderCancellationRepository,
+            CancellationValidationService cancellationValidationService,
+            ShipmentRepository shipmentRepository) {
 
         this.orderRepository = orderRepository;
 
@@ -98,6 +112,14 @@ public class RefundTransactionService {
 
         this.paymentNotificationPublisher =
                 paymentNotificationPublisher;
+
+        this.orderCancellationRepository =
+                orderCancellationRepository;
+
+        this.cancellationValidationService =
+                cancellationValidationService;
+
+        this.shipmentRepository = shipmentRepository;
     }
 
 
@@ -339,9 +361,7 @@ public class RefundTransactionService {
         BigDecimal committedAmount =
                 paymentRefundRepository
                         .sumRefundAmountByPaymentIdAndStatuses(
-
                                 payment.getId(),
-
                                 COMMITTED_REFUND_STATUSES
                         );
 
@@ -389,9 +409,7 @@ public class RefundTransactionService {
         BigDecimal transactionRefunds =
                 paymentRefundRepository
                         .sumRefundAmountByTransactionIdAndStatuses(
-
                                 transaction.getId(),
-
                                 COMMITTED_REFUND_STATUSES
                         );
 
@@ -500,34 +518,23 @@ public class RefundTransactionService {
                 refund.getPaymentTransaction();
 
         return new RefundPreparation(
-
                 payment.getOrder().getId(),
-
                 payment.getId(),
-
                 transaction.getId(),
-
                 refund.getId(),
-
                 refund.getRefundNumber(),
-
                 transaction.getGatewayPaymentIntentId(),
-
                 refund.getGatewayRefundId(),
-
                 refund.getIdempotencyKey(),
-
                 refund.getAmount(),
-
                 refund.getCurrency(),
-
                 refund.getCreatedAt()
         );
     }
 
 
     // ==========================================
-    // 15. PREPARE REFUND
+    // 15. PREPARE ADMIN REFUND
     // ==========================================
 
     @PreAuthorize("hasRole('ADMIN')")
@@ -555,7 +562,6 @@ public class RefundTransactionService {
 
         validateRefundRequest(request);
 
-
         // 1. Identify the parent order
 
         Payment existingPayment =
@@ -564,27 +570,28 @@ public class RefundTransactionService {
         Long orderId =
                 existingPayment.getOrder().getId();
 
-
-        // 2. Maintain consistent locking order
+        // 2. Lock the order first
 
         findOrderForUpdate(orderId);
+
+        // 3. Prevent conflicting cancellation refunds
+
+        validateIndependentRefundAllowed(orderId);
+
+        // 4. Lock payment
 
         Payment payment =
                 findPaymentForUpdate(paymentId);
 
-
-        // 3. Generate payment-scoped idempotency key
+        // 5. Generate payment-scoped idempotency key
 
         String idempotencyKey =
                 generateRefundIdempotencyKey(
-
                         paymentId,
-
                         request.getIdempotencyKey()
                 );
 
-
-        // 4. Check for an existing refund request
+        // 6. Check existing refund
 
         var existingRefund =
                 paymentRefundRepository
@@ -603,25 +610,19 @@ public class RefundTransactionService {
                     request
             );
 
-            // Do not publish another notification
-            // for an existing refund request.
-
             return mapToPreparation(refund);
         }
 
-
-        // 5. Validate payment eligibility
+        // 7. Validate payment eligibility
 
         validatePaymentForRefund(payment);
 
-
-        // 6. Lock successful transaction
+        // 8. Lock successful transaction
 
         PaymentTransaction transaction =
                 findSuccessfulTransaction(payment);
 
-
-        // 7. Validate remaining refundable balance
+        // 9. Validate refundable balance
 
         validateRefundAmount(
                 payment,
@@ -629,30 +630,22 @@ public class RefundTransactionService {
                 request.getAmount()
         );
 
-
-        // 8. Persist refund before calling Stripe
+        // 10. Persist refund before calling Stripe
 
         PaymentRefund refund = createRefund(
-
                 payment,
-
                 transaction,
-
                 request,
-
                 requestedBy,
-
                 idempotencyKey
         );
 
-
-        // 9. Publish refund initiated notification
+        // 11. Publish refund initiated notification
 
         paymentNotificationPublisher
                 .publishRefundInitiated(refund);
 
-
-        // 10. Return refund preparation
+        // 12. Return refund preparation
 
         return mapToPreparation(refund);
     }
@@ -712,7 +705,6 @@ public class RefundTransactionService {
             );
         }
 
-
         // 1. Validate internal associations
 
         if (!Objects.equals(
@@ -736,7 +728,6 @@ public class RefundTransactionService {
             );
         }
 
-
         // 2. Validate gateway refund identifier
 
         if (refund.getGatewayRefundId() != null
@@ -748,7 +739,6 @@ public class RefundTransactionService {
             );
         }
 
-
         // 3. Validate PaymentIntent identifier
 
         if (transaction.getGatewayPaymentIntentId() == null
@@ -759,7 +749,6 @@ public class RefundTransactionService {
                     "Gateway payment identifier mismatch"
             );
         }
-
 
         // 4. Validate amount
 
@@ -776,7 +765,6 @@ public class RefundTransactionService {
             );
         }
 
-
         // 5. Validate currency
 
         if (!refund.getCurrency().equalsIgnoreCase(
@@ -786,7 +774,6 @@ public class RefundTransactionService {
                     "Gateway refund currency mismatch"
             );
         }
-
 
         // 6. Validate metadata
 
@@ -833,7 +820,6 @@ public class RefundTransactionService {
         RefundStatus currentStatus =
                 refund.getRefundStatus();
 
-
         // Prevent stale responses from overwriting
         // terminal refund statuses
 
@@ -878,7 +864,6 @@ public class RefundTransactionService {
 
                 break;
 
-
             case FAILED:
 
                 refund.setFailedAt(currentTime);
@@ -891,7 +876,6 @@ public class RefundTransactionService {
 
                 break;
 
-
             case CANCELLED:
 
                 refund.setCancelledAt(currentTime);
@@ -902,7 +886,6 @@ public class RefundTransactionService {
 
                 break;
 
-
             case PENDING:
 
                 refund.setFailureCode(null);
@@ -910,7 +893,6 @@ public class RefundTransactionService {
                 refund.setFailureReason(null);
 
                 break;
-
 
             default:
 
@@ -929,15 +911,12 @@ public class RefundTransactionService {
             Order order,
             Payment payment) {
 
-
         // 1. Calculate all successful refunds
 
         BigDecimal totalRefunded =
                 paymentRefundRepository
                         .sumRefundAmountByPaymentIdAndStatuses(
-
                                 payment.getId(),
-
                                 Set.of(RefundStatus.SUCCESS)
                         );
 
@@ -945,7 +924,6 @@ public class RefundTransactionService {
 
             totalRefunded = BigDecimal.ZERO;
         }
-
 
         // 2. Validate refund balance
 
@@ -960,11 +938,9 @@ public class RefundTransactionService {
             );
         }
 
-
         // 3. Update refunded amount
 
         payment.setRefundedAmount(totalRefunded);
-
 
         // 4. Full refund
 
@@ -991,7 +967,6 @@ public class RefundTransactionService {
 
         } else {
 
-
             // 5. Partial refund
 
             payment.setPaymentStatus(
@@ -1002,7 +977,6 @@ public class RefundTransactionService {
                     PaymentStatus.SUCCESS
             );
         }
-
 
         // 6. Persist payment and order
 
@@ -1023,15 +997,12 @@ public class RefundTransactionService {
         RefundStatus currentStatus =
                 refund.getRefundStatus();
 
-
-        // Prevent duplicate notifications when
-        // the same gateway event is processed again
+        // Prevent duplicate notifications
 
         if (previousStatus == currentStatus) {
 
             return;
         }
-
 
         switch (currentStatus) {
 
@@ -1041,13 +1012,11 @@ public class RefundTransactionService {
                         .publishRefundSuccess(refund);
             }
 
-
             case FAILED -> {
 
                 paymentNotificationPublisher
                         .publishRefundFailure(refund);
             }
-
 
             default -> {
 
@@ -1143,7 +1112,6 @@ public class RefundTransactionService {
             RefundPreparation preparation,
             Refund gatewayRefund) {
 
-
         // 1. Validate preparation
 
         if (preparation == null
@@ -1154,20 +1122,17 @@ public class RefundTransactionService {
             );
         }
 
-
         // 2. Lock order
 
         Order order = findOrderForUpdate(
                 preparation.orderId()
         );
 
-
         // 3. Lock payment
 
         Payment payment = findPaymentForUpdate(
                 preparation.paymentId()
         );
-
 
         // 4. Lock payment transaction
 
@@ -1182,7 +1147,6 @@ public class RefundTransactionService {
                                 )
                         );
 
-
         // 5. Lock refund
 
         PaymentRefund refund =
@@ -1195,7 +1159,6 @@ public class RefundTransactionService {
                                         "Refund not found"
                                 )
                         );
-
 
         // 6. Validate payment eligibility
 
@@ -1218,28 +1181,20 @@ public class RefundTransactionService {
             );
         }
 
-
         // 7. Validate gateway association
 
         validateGatewayRefundAssociation(
-
                 order,
-
                 payment,
-
                 transaction,
-
                 refund,
-
                 gatewayRefund
         );
-
 
         // 8. Capture previous refund status
 
         RefundStatus previousStatus =
                 refund.getRefundStatus();
-
 
         // 9. Update refund status
 
@@ -1252,7 +1207,6 @@ public class RefundTransactionService {
                 paymentRefundRepository
                         .saveAndFlush(refund);
 
-
         // 10. Recalculate payment refund balance
 
         reconcilePaymentRefundBalance(
@@ -1260,14 +1214,12 @@ public class RefundTransactionService {
                 payment
         );
 
-
         // 11. Publish refund status notification
 
         publishRefundStatusNotification(
                 savedRefund,
                 previousStatus
         );
-
 
         // 12. Return response
 
@@ -1279,7 +1231,7 @@ public class RefundTransactionService {
     // 23. GET REFUND PREPARATION
     // ==========================================
 
-    @Transactional
+    @Transactional(readOnly = true)
     public RefundPreparation getRefundPreparation(
             Long refundId) {
 
@@ -1293,6 +1245,615 @@ public class RefundTransactionService {
                         );
 
         return mapToPreparation(refund);
+    }
+
+
+    // ==========================================
+    // 24. VALIDATE INDEPENDENT REFUND
+    // ==========================================
+
+    private void validateIndependentRefundAllowed(
+            Long orderId) {
+
+        OrderCancellation cancellation =
+                orderCancellationRepository
+                        .findByOrderIdForUpdate(orderId)
+                        .orElse(null);
+
+        cancellationValidationService
+                .validateIndependentRefundAllowed(
+                        cancellation
+                );
+    }
+
+
+    // ==========================================
+    // 25. LOCK CANCELLATION RECORD
+    // ==========================================
+
+    private OrderCancellation findCancellationForUpdate(
+            Long cancellationId) {
+
+        return orderCancellationRepository
+                .findByIdForUpdate(cancellationId)
+                .orElseThrow(() ->
+                        new OrderCancellationNotFoundException(
+                                cancellationId
+                        )
+                );
+    }
+
+
+    // ==========================================
+    // 26. VALIDATE CANCELLATION REFUND ELIGIBILITY
+    // ==========================================
+
+    private void validateCancellationRefundEligibility(
+            OrderCancellation cancellation,
+            Order order,
+            Payment payment) {
+
+        if (cancellation.getCancellationStatus()
+                    != OrderCancellationStatus.PROCESSING
+
+                && cancellation.getCancellationStatus()
+                    != OrderCancellationStatus.REFUND_PENDING) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation is not ready for refund processing"
+            );
+        }
+
+        if (cancellation.isManualReviewRequired()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation requires manual review"
+            );
+        }
+
+        if (!cancellation.isDispatchBlocked()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation dispatch protection is missing"
+            );
+        }
+
+        if (!cancellation.isRefundRequired()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation does not require a refund"
+            );
+        }
+
+        if (cancellation.getPayment() == null
+
+                || !Objects.equals(
+                        cancellation.getPayment().getId(),
+                        payment.getId())) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation payment association is invalid"
+            );
+        }
+
+        if (!Objects.equals(
+                cancellation.getOrder().getId(),
+                order.getId())) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation order association is invalid"
+            );
+        }
+
+        cancellationValidationService
+                .validateOrderStatus(order);
+
+        cancellationValidationService
+                .validatePaidOrder(
+                        order,
+                        payment
+                );
+
+        if (cancellation.getRefundAmount() == null
+
+                || cancellation.getRefundAmount()
+                        .signum() <= 0) {
+
+            throw new InvalidRefundAmountException(
+                    "Cancellation refund amount must be positive"
+            );
+        }
+
+        if (!Objects.equals(
+                cancellation.getCurrency(),
+                payment.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation refund currency mismatch"
+            );
+        }
+
+        if (cancellation.getOriginalPaidAmount()
+                .compareTo(payment.getPaidAmount()) != 0) {
+
+            throw new PaymentProcessingException(
+                    "Original paid amount has changed"
+            );
+        }
+
+        String idempotencyKey =
+                cancellation.getRefundIdempotencyKey();
+
+        if (idempotencyKey == null
+
+                || !idempotencyKey.matches(
+                        "^[a-f0-9]{64}$")) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation refund idempotency key is invalid"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 27. BUILD CANCELLATION REFUND REQUEST
+    // ==========================================
+
+    private RefundRequest buildCancellationRefundRequest(
+            OrderCancellation cancellation) {
+
+        RefundRequest request = new RefundRequest();
+
+        request.setAmount(
+                cancellation.getRefundAmount()
+        );
+
+        request.setRefundReason(
+                "Paid order cancellation: "
+                + cancellation.getCancellationNumber()
+        );
+
+        request.setIdempotencyKey(
+                cancellation.getRefundIdempotencyKey()
+        );
+
+        validateRefundRequest(request);
+
+        return request;
+    }
+
+
+    // ==========================================
+    // 28. VALIDATE EXISTING CANCELLATION REFUND
+    // ==========================================
+
+    private void validateExistingCancellationRefund(
+            OrderCancellation cancellation,
+            Payment payment,
+            PaymentRefund refund,
+            RefundRequest request) {
+
+        validateExistingRefund(
+                refund,
+                payment.getId(),
+                request
+        );
+
+        if (!Objects.equals(
+                cancellation.getRefundIdempotencyKey(),
+                refund.getIdempotencyKey())) {
+
+            throw new IdempotencyConflictException(
+                    "Cancellation refund idempotency key mismatch"
+            );
+        }
+
+        if (!Objects.equals(
+                cancellation.getCurrency(),
+                refund.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation refund currency mismatch"
+            );
+        }
+
+        if (cancellation.getPaymentRefund() != null
+
+                && !Objects.equals(
+                        cancellation.getPaymentRefund().getId(),
+                        refund.getId())) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation already references another refund"
+            );
+        }
+
+        if (refund.getPaymentTransaction() == null
+
+                || !Objects.equals(
+                        refund.getPaymentTransaction()
+                                .getPayment().getId(),
+                        payment.getId())) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation refund transaction mismatch"
+            );
+        }
+
+        if (refund.getPaymentTransaction()
+                .getTransactionStatus()
+                != PaymentTransactionStatus.SUCCESS) {
+
+            throw new PaymentProcessingException(
+                    "Original payment transaction is not successful"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 29. ASSOCIATE REFUND WITH CANCELLATION
+    // ==========================================
+
+    private void associateRefundWithCancellation(
+            OrderCancellation cancellation,
+            PaymentRefund refund) {
+
+        if (cancellation.getPaymentRefund() != null
+
+                && !Objects.equals(
+                        cancellation.getPaymentRefund().getId(),
+                        refund.getId())) {
+
+            throw new PaymentProcessingException(
+                    "Cannot replace existing cancellation refund"
+            );
+        }
+
+        if (cancellation.isRefundConfirmed()) {
+
+            if (refund.getRefundStatus()
+                    != RefundStatus.SUCCESS) {
+
+                throw new PaymentProcessingException(
+                        "Confirmed refund has an inconsistent status"
+                );
+            }
+
+            return;
+        }
+
+        cancellation.setPaymentRefund(refund);
+
+        if (cancellation.getRefundInitiatedAt() == null) {
+
+            cancellation.setRefundInitiatedAt(
+                    LocalDateTime.now()
+            );
+        }
+
+        if (cancellation.getCancellationStatus()
+                == OrderCancellationStatus.PROCESSING
+
+                && (refund.getRefundStatus()
+                        == RefundStatus.INITIATED
+
+                || refund.getRefundStatus()
+                        == RefundStatus.PENDING)) {
+
+            cancellationValidationService
+                    .validateStatusTransition(
+                            cancellation.getCancellationStatus(),
+                            OrderCancellationStatus.REFUND_PENDING
+                    );
+
+            cancellation.setCancellationStatus(
+                    OrderCancellationStatus.REFUND_PENDING
+            );
+        }
+
+        cancellation.setNextRetryAt(
+                LocalDateTime.now().plusMinutes(1)
+        );
+
+        orderCancellationRepository
+                .saveAndFlush(cancellation);
+    }
+
+
+    // ==========================================
+    // 30. VALIDATE CANCELLATION REFUND BALANCE
+    // ==========================================
+
+    private void validateCancellationRefundBalance(
+            OrderCancellation cancellation,
+            Payment payment) {
+
+        cancellationValidationService
+                .validatePaymentAmounts(payment);
+
+        BigDecimal pendingAmount =
+                paymentRefundRepository
+                        .sumRefundAmountByPaymentIdAndStatuses(
+                                payment.getId(),
+                                Set.of(
+                                        RefundStatus.INITIATED,
+                                        RefundStatus.PENDING
+                                )
+                        );
+
+        if (pendingAmount == null) {
+
+            pendingAmount = BigDecimal.ZERO;
+        }
+
+        cancellationValidationService
+                .validateNoPendingRefunds(
+                        pendingAmount
+                );
+
+        BigDecimal successfulRefundAmount =
+                paymentRefundRepository
+                        .sumRefundAmountByPaymentIdAndStatuses(
+                                payment.getId(),
+                                Set.of(RefundStatus.SUCCESS)
+                        );
+
+        if (successfulRefundAmount == null) {
+
+            successfulRefundAmount = BigDecimal.ZERO;
+        }
+
+        if (successfulRefundAmount.compareTo(
+                payment.getRefundedAmount()) != 0) {
+
+            throw new PaymentProcessingException(
+                    "Successful refund records are not reconciled"
+            );
+        }
+
+        if (payment.getRefundedAmount().compareTo(
+                cancellation.getPreviouslyRefundedAmount()) != 0) {
+
+            throw new PaymentProcessingException(
+                    "Previously refunded amount has changed"
+            );
+        }
+
+        BigDecimal remainingAmount =
+                cancellationValidationService
+                        .calculateRemainingRefundAmount(
+                                payment
+                        );
+
+        if (remainingAmount.compareTo(
+                cancellation.getRefundAmount()) != 0) {
+
+            throw new InvalidRefundAmountException(
+                    "Remaining refundable balance has changed"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 31. PREPARE CANCELLATION REFUND
+    // ==========================================
+
+    @Transactional
+    RefundPreparation prepareCancellationRefund(
+            Long cancellationId) {
+
+        if (cancellationId == null
+                || cancellationId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Valid cancellation ID is required"
+            );
+        }
+
+        // 1. Identify parent order
+
+        Long orderId =
+                orderCancellationRepository
+                        .findOrderIdByCancellationId(
+                                cancellationId
+                        )
+                        .orElseThrow(() ->
+                                new OrderCancellationNotFoundException(
+                                        cancellationId
+                                )
+                        );
+
+        // 2. Lock order first
+
+        Order order = findOrderForUpdate(orderId);
+
+        // 3. Lock cancellation
+
+        OrderCancellation cancellation =
+                findCancellationForUpdate(
+                        cancellationId
+                );
+
+        if (cancellation.getPayment() == null) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation payment is missing"
+            );
+        }
+
+        // 4. Lock payment
+
+        Payment payment =
+                findPaymentForUpdate(
+                        cancellation.getPayment().getId()
+                );
+
+        // 5. Validate cancellation eligibility
+
+        validateCancellationRefundEligibility(
+                cancellation,
+                order,
+                payment
+        );
+
+        // 6. Lock and validate shipment
+
+        var shipment = shipmentRepository
+                .findByOrderIdForUpdate(orderId)
+                .orElse(null);
+
+        cancellationValidationService
+                .validateShipment(
+                        order,
+                        shipment
+                );
+
+        // 7. Build refund request using persisted data
+
+        RefundRequest request =
+                buildCancellationRefundRequest(
+                        cancellation
+                );
+
+        String idempotencyKey =
+                cancellation.getRefundIdempotencyKey();
+
+        // 8. Reuse existing refund before checking balance
+
+        var existingRefund =
+                paymentRefundRepository
+                        .findByIdempotencyKey(
+                                idempotencyKey
+                        );
+
+        if (existingRefund.isPresent()) {
+
+            PaymentRefund refund =
+                    existingRefund.get();
+
+            validateExistingCancellationRefund(
+                    cancellation,
+                    payment,
+                    refund,
+                    request
+            );
+
+            associateRefundWithCancellation(
+                    cancellation,
+                    refund
+            );
+
+            return mapToPreparation(refund);
+        }
+
+        // 9. Do not create a replacement for a missing
+        // previously associated refund
+
+        if (cancellation.getPaymentRefund() != null
+
+                || cancellation.isRefundConfirmed()
+
+                || cancellation.getRefundInitiatedAt() != null
+
+                || cancellation.getCancellationStatus()
+                        == OrderCancellationStatus.REFUND_PENDING) {
+
+            throw new PaymentProcessingException(
+                    "Existing cancellation refund requires reconciliation"
+            );
+        }
+
+        // 10. Validate payment eligibility
+
+        validatePaymentForRefund(payment);
+
+        // 11. Validate cancellation financial snapshot
+
+        validateCancellationRefundBalance(
+                cancellation,
+                payment
+        );
+
+        // 12. Find and lock successful payment transaction
+
+        PaymentTransaction transaction =
+                findSuccessfulTransaction(payment);
+
+        // 13. Validate refundable balance
+
+        validateRefundAmount(
+                payment,
+                transaction,
+                request.getAmount()
+        );
+
+        // 14. Generate internal requester identity
+
+        String requestedBy =
+                "ORDER_CANCELLATION:"
+                + cancellation.getRequestedByType().name()
+                + ":"
+                + cancellation.getCancellationNumber();
+
+        // 15. Create refund using the exact persisted key
+
+        PaymentRefund refund = createRefund(
+                payment,
+                transaction,
+                request,
+                requestedBy,
+                idempotencyKey
+        );
+
+        // 16. Associate refund in the same transaction
+
+        associateRefundWithCancellation(
+                cancellation,
+                refund
+        );
+
+        // 17. Publish refund initiated notification
+
+        paymentNotificationPublisher
+                .publishRefundInitiated(refund);
+
+        // 18. Return preparation for gateway processing
+
+        return mapToPreparation(refund);
+    }
+
+
+    // ==========================================
+    // 32. GET CANCELLATION REFUND STATUS
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    RefundStatus getCancellationRefundStatus(
+            Long cancellationId) {
+
+        OrderCancellation cancellation =
+                orderCancellationRepository
+                        .findById(cancellationId)
+                        .orElseThrow(() ->
+                                new OrderCancellationNotFoundException(
+                                        cancellationId
+                                )
+                        );
+
+        PaymentRefund refund =
+                cancellation.getPaymentRefund();
+
+        if (refund == null) {
+
+            throw new PaymentRefundNotFoundException(
+                    "Cancellation refund not found"
+            );
+        }
+
+        return refund.getRefundStatus();
     }
 
 }

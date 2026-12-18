@@ -73,8 +73,16 @@ public class GlobalExceptionHandler {
         CouponUsageNotFoundException.class,
 
         NotificationNotFoundException.class,
+        
+        ShipmentNotFoundException.class,
 
-        SettingNotFoundException.class
+        SettingNotFoundException.class,
+        
+        OrderCancellationNotFoundException.class,
+        
+        OrderCancellationNotAllowedException.class,
+        
+        DuplicateOrderCancellationException.class
 
     })
     public ResponseEntity<ErrorResponse> handleNotFound(
@@ -151,7 +159,13 @@ public class GlobalExceptionHandler {
 
         InvalidCouponUsageStatusException.class,
 
-        InvalidNotificationStatusException.class
+        InvalidNotificationStatusException.class,
+        
+        DuplicateShipmentException.class,
+        
+        DuplicateTrackingNumberException.class,
+        
+        InvalidShipmentStatusException.class
 
     })
     public ResponseEntity<ErrorResponse> handleConflict(

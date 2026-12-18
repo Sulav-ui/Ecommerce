@@ -66,6 +66,8 @@ public class OrderService {
 
     private static final String EXPIRATION_REASON =
             "Order automatically cancelled due to payment timeout";
+    
+    private final ShipmentRepository shipmentRepository;
 
     // 1. CONSTRUCTOR
 
@@ -89,7 +91,7 @@ public class OrderService {
             CheckoutPricingService checkoutPricingService,
             PaymentConfigurationService paymentConfigurationService,
             CartConfigurationService cartConfigurationService,
-            InventoryConfigurationService inventoryConfigurationService) {
+            InventoryConfigurationService inventoryConfigurationService, ShipmentRepository shipmentRepository) {
 
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -111,6 +113,7 @@ public class OrderService {
         this.paymentConfigurationService = paymentConfigurationService;
         this.cartConfigurationService = cartConfigurationService;
         this.inventoryConfigurationService = inventoryConfigurationService;
+        this.shipmentRepository = shipmentRepository;
     }
 
     // 2. NORMALIZE MONEY
@@ -199,59 +202,7 @@ public class OrderService {
                 : normalizeMoney(preparation.discountAmount());
     }
 
-    // 7. CALCULATE SHIPPING CHARGE
 
-    private BigDecimal calculateShippingCharge(
-            BigDecimal subtotal,
-            BigDecimal discountAmount,
-            ApplicationSettingSnapshot settings) {
-
-        return normalizeMoney(
-                shippingCalculationService.calculateShippingCharge(
-                        subtotal,
-                        discountAmount,
-                        settings));
-    }
-
-    // 8. CALCULATE TAX
-
-    private BigDecimal calculateTax(
-            BigDecimal subtotal,
-            BigDecimal discountAmount,
-            BigDecimal shippingCharge,
-            ApplicationSettingSnapshot settings) {
-
-        return normalizeMoney(
-                taxCalculationService.calculateTax(
-                        subtotal,
-                        discountAmount,
-                        shippingCharge,
-                        settings));
-    }
-
-    // 9. CALCULATE TOTAL AMOUNT
-
-    private BigDecimal calculateTotalAmount(
-            BigDecimal subtotal,
-            BigDecimal discountAmount,
-            BigDecimal shippingCharge,
-            BigDecimal taxAmount) {
-
-        subtotal = normalizeMoney(subtotal);
-        discountAmount = normalizeMoney(discountAmount);
-        shippingCharge = normalizeMoney(shippingCharge);
-        taxAmount = normalizeMoney(taxAmount);
-
-        if (discountAmount.compareTo(subtotal) > 0) {
-            throw new IllegalArgumentException(
-                    "Discount cannot exceed order subtotal");
-        }
-
-        return normalizeMoney(
-                subtotal.subtract(discountAmount)
-                        .add(shippingCharge)
-                        .add(taxAmount));
-    }
 
     // 10. APPLY ORDER PRICING
 
@@ -1265,10 +1216,15 @@ public class OrderService {
         response.setOutForDeliveryAt(order.getOutForDeliveryAt());
         response.setDeliveredAt(order.getDeliveredAt());
 
-        // Audit timestamps.
+
+     // Audit timestamps.
 
         response.setCreatedAt(order.getCreatedAt());
         response.setUpdatedAt(order.getUpdatedAt());
+
+        // Shipment information.
+
+        mapShipmentInformation(order, response);
 
         return response;
     }
@@ -1783,8 +1739,18 @@ public class OrderService {
         OrderStatus currentStatus = order.getOrderStatus();
 
         if (order.getPaymentStatus() != PaymentStatus.SUCCESS) {
+
             throw new InvalidOrderStatusException(
                     "Order payment must be successful before fulfillment");
+        }
+
+        if (newStatus == OrderStatus.SHIPPED
+                || newStatus == OrderStatus.OUT_FOR_DELIVERY
+                || newStatus == OrderStatus.DELIVERED) {
+
+            throw new InvalidOrderStatusException(
+                    "Shipping-related order statuses must be "
+                    + "updated through the Shipment Management module");
         }
 
         boolean validTransition = switch (currentStatus) {
@@ -1795,19 +1761,11 @@ public class OrderService {
             case CONFIRMED ->
                     newStatus == OrderStatus.PROCESSING;
 
-            case PROCESSING ->
-                    newStatus == OrderStatus.SHIPPED;
-
-            case SHIPPED ->
-                    newStatus == OrderStatus.OUT_FOR_DELIVERY;
-
-            case OUT_FOR_DELIVERY ->
-                    newStatus == OrderStatus.DELIVERED;
-
             default -> false;
         };
 
         if (!validTransition) {
+
             throw new InvalidOrderStatusException(
                     "Invalid order status transition from "
                             + currentStatus + " to " + newStatus);
@@ -1830,17 +1788,8 @@ public class OrderService {
             case PROCESSING ->
                     order.setProcessingAt(currentTime);
 
-            case SHIPPED ->
-                    order.setShippedAt(currentTime);
-
-            case OUT_FOR_DELIVERY ->
-                    order.setOutForDeliveryAt(currentTime);
-
-            case DELIVERED ->
-                    order.setDeliveredAt(currentTime);
-
             default -> throw new InvalidOrderStatusException(
-                    "Unsupported fulfillment status: " + newStatus);
+                    "Unsupported direct order status: " + newStatus);
         }
     }
 
@@ -2088,18 +2037,51 @@ public class OrderService {
         return normalizeMoney(originalSubtotal);
     }
 
-    // 67. CALCULATE PRODUCT DISCOUNT AMOUNT
+ // ==========================================
+ // 67. MAP SHIPMENT INFORMATION
+ // ==========================================
 
-    private BigDecimal calculateProductDiscountAmount(
-            List<OrderItem> orderItems) {
+    private void mapShipmentInformation(
+            Order order,
+            OrderResponse response) {
 
-        BigDecimal originalSubtotal =
-                calculateOriginalSubtotal(orderItems);
+        Optional<Shipment> existingShipment =
+                shipmentRepository.findByOrderId(order.getId());
 
-        BigDecimal discountedSubtotal =
-                calculateSubtotal(orderItems);
+        response.setShipmentAvailable(false);
 
-        return normalizeMoney(
-                originalSubtotal.subtract(discountedSubtotal));
+        if (existingShipment.isEmpty()) {
+            return;
+        }
+
+        Shipment shipment = existingShipment.get();
+
+        response.setShipmentAvailable(true);
+
+        response.setShipmentId(shipment.getId());
+
+        response.setShipmentNumber(
+                shipment.getShipmentNumber());
+
+        response.setShipmentStatus(
+                shipment.getShipmentStatus());
+
+        if (shipment.isDispatched()) {
+
+            response.setShippingCarrier(
+                    shipment.getShippingCarrier());
+
+            response.setTrackingNumber(
+                    shipment.getTrackingNumber());
+
+            response.setEstimatedDeliveryDate(
+                    shipment.getEstimatedDeliveryDate());
+
+            // External tracking URLs remain hidden until
+            // trusted carrier URL validation is implemented.
+
+            response.setTrackingUrl(null);
+        }
     }
+    
 }

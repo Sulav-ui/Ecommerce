@@ -3,6 +3,9 @@ package com.ecommerce.service;
 import java.time.LocalDateTime;
 import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -12,37 +15,64 @@ import com.ecommerce.dto.RefundPreparation;
 import com.ecommerce.dto.RefundRequest;
 import com.ecommerce.dto.PaymentRefundResponse;
 
+import com.ecommerce.enums.RefundStatus;
+
 import com.ecommerce.exception.PaymentGatewayException;
 import com.ecommerce.exception.PaymentProcessingException;
+import com.ecommerce.exception.PaymentRefundNotFoundException;
+
+import com.ecommerce.entity.PaymentRefund;
+
+import com.ecommerce.repository.PaymentRefundRepository;
 
 import com.stripe.model.Refund;
 
 @Service
 public class RefundService {
 
+    // ==========================================
+    // 1. LOGGER AND CONSTANTS
+    // ==========================================
+
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(RefundService.class);
+
+    private static final int IDEMPOTENCY_RETRY_HOURS = 23;
+
+
+    // ==========================================
+    // 2. DEPENDENCIES
+    // ==========================================
+
     private final PaymentGatewayService paymentGatewayService;
 
     private final RefundTransactionService refundTransactionService;
 
+    private final PaymentRefundRepository paymentRefundRepository;
+
 
     // ==========================================
-    // 1. CONSTRUCTOR
+    // 3. CONSTRUCTOR
     // ==========================================
 
     public RefundService(
             PaymentGatewayService paymentGatewayService,
-            RefundTransactionService refundTransactionService) {
+            RefundTransactionService refundTransactionService,
+            PaymentRefundRepository paymentRefundRepository) {
 
         this.paymentGatewayService =
                 paymentGatewayService;
 
         this.refundTransactionService =
                 refundTransactionService;
+
+        this.paymentRefundRepository =
+                paymentRefundRepository;
     }
 
 
     // ==========================================
-    // 2. VALIDATE GATEWAY AVAILABILITY
+    // 4. VALIDATE GATEWAY AVAILABILITY
     // ==========================================
 
     private void validateGatewayAvailability() {
@@ -57,7 +87,74 @@ public class RefundService {
 
 
     // ==========================================
-    // 3. BUILD REFUND METADATA
+    // 5. VALIDATE REFUND PREPARATION
+    // ==========================================
+
+    private void validatePreparation(
+            RefundPreparation preparation) {
+
+        if (preparation == null) {
+
+            throw new PaymentProcessingException(
+                    "Refund preparation is required"
+            );
+        }
+
+        if (preparation.orderId() == null
+                || preparation.paymentId() == null
+                || preparation.transactionId() == null
+                || preparation.refundId() == null) {
+
+            throw new PaymentProcessingException(
+                    "Refund preparation identifiers are missing"
+            );
+        }
+
+        if (preparation.refundNumber() == null
+                || preparation.refundNumber().isBlank()) {
+
+            throw new PaymentProcessingException(
+                    "Refund number is missing"
+            );
+        }
+
+        if (preparation.gatewayPaymentIntentId() == null
+                || preparation.gatewayPaymentIntentId()
+                        .isBlank()) {
+
+            throw new PaymentProcessingException(
+                    "Gateway payment identifier is missing"
+            );
+        }
+
+        if (preparation.amount() == null
+                || preparation.amount().signum() <= 0) {
+
+            throw new PaymentProcessingException(
+                    "Refund amount must be positive"
+            );
+        }
+
+        if (!"USD".equalsIgnoreCase(
+                preparation.currency())) {
+
+            throw new PaymentProcessingException(
+                    "Unsupported refund currency"
+            );
+        }
+
+        if (preparation.idempotencyKey() == null
+                || preparation.idempotencyKey().isBlank()) {
+
+            throw new PaymentProcessingException(
+                    "Refund idempotency key is missing"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 6. BUILD REFUND METADATA
     // ==========================================
 
     private Map<String, String> buildRefundMetadata(
@@ -84,7 +181,7 @@ public class RefundService {
 
 
     // ==========================================
-    // 4. VALIDATE IDEMPOTENCY RETRY WINDOW
+    // 7. VALIDATE IDEMPOTENCY RETRY WINDOW
     // ==========================================
 
     private void validateRetryWindow(
@@ -93,9 +190,15 @@ public class RefundService {
         LocalDateTime createdAt =
                 preparation.createdAt();
 
+        LocalDateTime now =
+                LocalDateTime.now();
+
         if (createdAt == null
-                || !createdAt.plusHours(23)
-                        .isAfter(LocalDateTime.now())) {
+                || createdAt.isAfter(now)
+
+                || !createdAt
+                        .plusHours(IDEMPOTENCY_RETRY_HOURS)
+                        .isAfter(now)) {
 
             throw new PaymentProcessingException(
                     "Refund requires reconciliation before retrying"
@@ -105,7 +208,42 @@ public class RefundService {
 
 
     // ==========================================
-    // 5. CREATE OR RETRIEVE STRIPE REFUND
+    // 8. GET CURRENT REFUND STATUS
+    // ==========================================
+
+    private RefundStatus getCurrentRefundStatus(
+            Long refundId) {
+
+        PaymentRefund refund =
+                paymentRefundRepository
+                        .findById(refundId)
+                        .orElseThrow(() ->
+                                new PaymentRefundNotFoundException(
+                                        "Refund not found"
+                                )
+                        );
+
+        return refund.getRefundStatus();
+    }
+
+
+    // ==========================================
+    // 9. CHECK TERMINAL REFUND STATUS
+    // ==========================================
+
+    private boolean isTerminalRefundStatus(
+            RefundStatus refundStatus) {
+
+        return refundStatus == RefundStatus.SUCCESS
+
+                || refundStatus == RefundStatus.FAILED
+
+                || refundStatus == RefundStatus.CANCELLED;
+    }
+
+
+    // ==========================================
+    // 10. CREATE OR RETRIEVE STRIPE REFUND
     // ==========================================
 
     private Refund createOrRetrieveRefund(
@@ -114,20 +252,66 @@ public class RefundService {
         String gatewayRefundId =
                 preparation.gatewayRefundId();
 
-        // Retrieve an existing refund
+        // 1. Retrieve an existing gateway refund
 
         if (gatewayRefundId != null
                 && !gatewayRefundId.isBlank()) {
+
+            LOGGER.debug(
+                    "Retrieving existing gateway refund. "
+                    + "Refund ID: {}",
+                    preparation.refundId()
+            );
 
             return paymentGatewayService
                     .retrieveRefund(gatewayRefundId);
         }
 
-        // Prevent unsafe retries
+        // 2. Check current persisted refund status
+
+        RefundStatus currentStatus =
+                getCurrentRefundStatus(
+                        preparation.refundId()
+                );
+
+        // 3. Never recreate a terminal refund
+
+        if (isTerminalRefundStatus(currentStatus)) {
+
+            throw new PaymentProcessingException(
+                    "Terminal refund requires reconciliation"
+            );
+        }
+
+        // 4. Pending refund must have a gateway identifier
+
+        if (currentStatus == RefundStatus.PENDING) {
+
+            throw new PaymentProcessingException(
+                    "Pending refund is missing its gateway identifier"
+            );
+        }
+
+        // 5. Only initiated refunds can be submitted
+
+        if (currentStatus != RefundStatus.INITIATED) {
+
+            throw new PaymentProcessingException(
+                    "Refund is not eligible for gateway submission"
+            );
+        }
+
+        // 6. Prevent unsafe retries
 
         validateRetryWindow(preparation);
 
-        // Create refund using persisted idempotency key
+        // 7. Create refund using persisted idempotency key
+
+        LOGGER.debug(
+                "Submitting refund to payment gateway. "
+                + "Refund ID: {}",
+                preparation.refundId()
+        );
 
         return paymentGatewayService.createRefund(
 
@@ -145,7 +329,7 @@ public class RefundService {
 
 
     // ==========================================
-    // 6. VALIDATE STRIPE REFUND RESPONSE
+    // 11. VALIDATE STRIPE REFUND RESPONSE
     // ==========================================
 
     private void validateGatewayRefund(
@@ -161,7 +345,7 @@ public class RefundService {
             );
         }
 
-        // Validate existing refund identifier
+        // 1. Validate existing refund identifier
 
         if (preparation.gatewayRefundId() != null
                 && !preparation.gatewayRefundId()
@@ -172,7 +356,7 @@ public class RefundService {
             );
         }
 
-        // Validate associated PaymentIntent
+        // 2. Validate associated PaymentIntent
 
         if (!preparation.gatewayPaymentIntentId()
                 .equals(refund.getPaymentIntent())) {
@@ -182,7 +366,7 @@ public class RefundService {
             );
         }
 
-        // Validate refund amount
+        // 3. Validate refund amount
 
         long expectedAmount =
                 preparation.amount()
@@ -198,7 +382,7 @@ public class RefundService {
             );
         }
 
-        // Validate currency
+        // 4. Validate currency
 
         if (!preparation.currency().equalsIgnoreCase(
                 refund.getCurrency())) {
@@ -208,7 +392,7 @@ public class RefundService {
             );
         }
 
-        // Validate refund metadata
+        // 5. Validate refund metadata
 
         Map<String, String> expectedMetadata =
                 buildRefundMetadata(preparation);
@@ -238,7 +422,7 @@ public class RefundService {
 
 
     // ==========================================
-    // 7. VALIDATE GATEWAY ENVIRONMENT
+    // 12. VALIDATE GATEWAY ENVIRONMENT
     // ==========================================
 
     private void validateGatewayEnvironment(
@@ -250,8 +434,10 @@ public class RefundService {
                 );
 
         if (paymentIntent == null
+
                 || !Boolean.FALSE.equals(
                         paymentIntent.getLivemode())
+
                 || !preparation.gatewayPaymentIntentId()
                         .equals(paymentIntent.getId())) {
 
@@ -267,11 +453,142 @@ public class RefundService {
                     "Gateway payment has not succeeded"
             );
         }
+
+        if (!preparation.currency().equalsIgnoreCase(
+                paymentIntent.getCurrency())) {
+
+            throw new PaymentProcessingException(
+                    "Gateway payment currency mismatch"
+            );
+        }
     }
 
 
     // ==========================================
-    // 8. INITIATE REFUND
+    // 13. EXECUTE PREPARED REFUND
+    // ==========================================
+
+    private PaymentRefundResponse executePreparedRefund(
+            RefundPreparation preparation) {
+
+        // 1. Validate gateway availability
+
+        validateGatewayAvailability();
+
+        // 2. Validate persisted preparation
+
+        validatePreparation(preparation);
+
+        // 3. Refresh refund preparation
+
+        RefundPreparation currentPreparation =
+                refundTransactionService
+                        .getRefundPreparation(
+                                preparation.refundId()
+                        );
+
+        validatePreparation(currentPreparation);
+
+        // 4. Validate immutable refund information
+
+        validatePreparationConsistency(
+                preparation,
+                currentPreparation
+        );
+
+        // 5. Verify associated Stripe payment
+
+        validateGatewayEnvironment(
+                currentPreparation
+        );
+
+        // 6. External gateway request
+
+        Refund refund =
+                createOrRetrieveRefund(
+                        currentPreparation
+                );
+
+        // 7. Validate gateway response
+
+        validateGatewayRefund(
+                currentPreparation,
+                refund
+        );
+
+        // 8. Persist verified refund result
+
+        PaymentRefundResponse response =
+                refundTransactionService
+                        .completeRefundInitiation(
+                                currentPreparation,
+                                refund
+                        );
+
+        LOGGER.info(
+                "Refund reconciled. Refund ID: {}, Status: {}",
+                currentPreparation.refundId(),
+                response.getRefundStatus()
+        );
+
+        return response;
+    }
+
+
+    // ==========================================
+    // 14. VALIDATE PREPARATION CONSISTENCY
+    // ==========================================
+
+    private void validatePreparationConsistency(
+            RefundPreparation original,
+            RefundPreparation current) {
+
+        if (!original.orderId().equals(
+                current.orderId())
+
+                || !original.paymentId().equals(
+                        current.paymentId())
+
+                || !original.transactionId().equals(
+                        current.transactionId())
+
+                || !original.refundId().equals(
+                        current.refundId())
+
+                || !original.refundNumber().equals(
+                        current.refundNumber())
+
+                || !original.gatewayPaymentIntentId().equals(
+                        current.gatewayPaymentIntentId())
+
+                || !original.idempotencyKey().equals(
+                        current.idempotencyKey())
+
+                || original.amount().compareTo(
+                        current.amount()) != 0
+
+                || !original.currency().equalsIgnoreCase(
+                        current.currency())) {
+
+            throw new PaymentProcessingException(
+                    "Refund preparation details have changed"
+            );
+        }
+
+        if (original.gatewayRefundId() != null
+
+                && !original.gatewayRefundId().equals(
+                        current.gatewayRefundId())) {
+
+            throw new PaymentProcessingException(
+                    "Refund gateway identifier has changed"
+            );
+        }
+    }
+
+
+    // ==========================================
+    // 15. INITIATE ADMIN REFUND
     // ==========================================
 
     @PreAuthorize("hasRole('ADMIN')")
@@ -281,12 +598,11 @@ public class RefundService {
             RefundRequest request,
             String requestedBy) {
 
-        // Validate gateway availability
+        // 1. Validate gateway availability
 
         validateGatewayAvailability();
 
-        // Transaction 1:
-        // Prepare and persist refund record
+        // 2. Prepare and persist administrator refund
 
         RefundPreparation preparation =
                 refundTransactionService.prepareRefund(
@@ -298,32 +614,129 @@ public class RefundService {
                         requestedBy
                 );
 
-        // Verify associated Stripe payment
+        // 3. Execute external refund
 
-        validateGatewayEnvironment(preparation);
-
-        // External Stripe API call
-
-        Refund refund =
-                createOrRetrieveRefund(preparation);
-
-        // Validate gateway response
-
-        validateGatewayRefund(
-                preparation,
-                refund
+        return executePreparedRefund(
+                preparation
         );
+    }
 
-        // Transaction 2:
-        // Persist and reconcile refund status
 
-        return refundTransactionService
-                .completeRefundInitiation(
+    // ==========================================
+    // 16. INITIATE CANCELLATION REFUND
+    // ==========================================
 
-                        preparation,
+    @Transactional(propagation = Propagation.NEVER)
+    PaymentRefundResponse initiateCancellationRefund(
+            Long cancellationId) {
 
-                        refund
-                );
+        if (cancellationId == null
+                || cancellationId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Valid cancellation ID is required"
+            );
+        }
+
+        // 1. Validate gateway availability
+
+        validateGatewayAvailability();
+
+        // 2. Prepare refund from persisted cancellation
+
+        RefundPreparation preparation =
+                refundTransactionService
+                        .prepareCancellationRefund(
+                                cancellationId
+                        );
+
+        // 3. Execute refund using persisted key
+
+        return executePreparedRefund(
+                preparation
+        );
+    }
+
+
+    // ==========================================
+    // 17. RECONCILE EXISTING REFUND
+    // ==========================================
+
+    @Transactional(propagation = Propagation.NEVER)
+    PaymentRefundResponse reconcileExistingRefund(
+            Long refundId) {
+
+        if (refundId == null || refundId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Valid refund ID is required"
+            );
+        }
+
+        // 1. Validate gateway availability
+
+        validateGatewayAvailability();
+
+        // 2. Load persisted refund preparation
+
+        RefundPreparation preparation =
+                refundTransactionService
+                        .getRefundPreparation(refundId);
+
+        validatePreparation(preparation);
+
+        // 3. Require an existing gateway identifier
+
+        if (preparation.gatewayRefundId() == null
+                || preparation.gatewayRefundId()
+                        .isBlank()) {
+
+            throw new PaymentProcessingException(
+                    "Gateway refund identifier is missing"
+            );
+        }
+
+        // 4. Retrieve and reconcile existing refund
+
+        return executePreparedRefund(
+                preparation
+        );
+    }
+
+
+    // ==========================================
+    // 18. RECONCILE CANCELLATION REFUND
+    // ==========================================
+
+    @Transactional(propagation = Propagation.NEVER)
+    PaymentRefundResponse reconcileCancellationRefund(
+            Long cancellationId) {
+
+        if (cancellationId == null
+                || cancellationId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Valid cancellation ID is required"
+            );
+        }
+
+        // 1. Validate gateway availability
+
+        validateGatewayAvailability();
+
+        // 2. Load or safely prepare cancellation refund
+
+        RefundPreparation preparation =
+                refundTransactionService
+                        .prepareCancellationRefund(
+                                cancellationId
+                        );
+
+        // 3. Execute or retrieve existing refund
+
+        return executePreparedRefund(
+                preparation
+        );
     }
 
 }

@@ -144,6 +144,25 @@ public interface PaymentRefundRepository
         """)
     Optional<PaymentRefund> findByGatewayRefundIdForUpdate(
             @Param("gatewayRefundId") String gatewayRefundId);
+    
+ // ==========================================
+ // SUM REFUND AMOUNTS FOR ORDER CANCELLATION
+ // ==========================================
+
+ @Query("""
+         SELECT COALESCE(SUM(r.amount), 0)
+         FROM PaymentRefund r
+         WHERE r.payment.id = :paymentId
+         AND r.refundStatus IN :statuses
+         """)
+ BigDecimal sumCancellationRefundAmounts(
+
+         @Param("paymentId")
+         Long paymentId,
+
+         @Param("statuses")
+         Collection<RefundStatus> statuses
+ );
 
 
     // 17. Lock all refunds belonging to a payment

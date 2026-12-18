@@ -11,6 +11,12 @@ import com.ecommerce.enums.PaymentStatus;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.time.LocalDate;
+
+import com.ecommerce.enums.ShipmentStatus;
+import com.ecommerce.enums.ShippingCarrier;
+
+
 @Getter
 @Setter
 public class OrderResponse {
@@ -152,5 +158,25 @@ public class OrderResponse {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+    
+ // ==========================================
+ // SHIPMENT INFORMATION
+ // ==========================================
+
+	 private Long shipmentId;
+	
+	 private String shipmentNumber;
+	
+	 private ShipmentStatus shipmentStatus;
+	
+	 private ShippingCarrier shippingCarrier;
+	
+	 private String trackingNumber;
+	
+	 private String trackingUrl;
+	
+	 private LocalDate estimatedDeliveryDate;
+	
+	 private boolean shipmentAvailable;
 
 }
