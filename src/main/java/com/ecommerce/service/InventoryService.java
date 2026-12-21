@@ -2,6 +2,7 @@ package com.ecommerce.service;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -83,7 +84,6 @@ public class InventoryService {
 
         Long productId = request.getProductId();
 
-
         // Validate product ID
 
         if (productId == null || productId <= 0) {
@@ -91,7 +91,6 @@ public class InventoryService {
             throw new IllegalArgumentException(
                     "Product ID must be positive");
         }
-
 
         // Validate initial stock
 
@@ -102,11 +101,9 @@ public class InventoryService {
                     "Total quantity cannot be negative or null");
         }
 
-
         // Retrieve and lock product
 
         Product product = findProductForUpdate(productId);
-
 
         // Prevent duplicate inventory
 
@@ -116,12 +113,10 @@ public class InventoryService {
                     "Inventory already exists for this product");
         }
 
-
         // Retrieve application configuration
 
         ApplicationSettingSnapshot settings =
                 applicationSettingService.getSnapshot();
-
 
         // Resolve custom or configured default threshold
 
@@ -130,7 +125,6 @@ public class InventoryService {
                         request.getLowStockThreshold(),
                         settings
                 );
-
 
         // Create inventory
 
@@ -145,7 +139,6 @@ public class InventoryService {
 
         inventory.setLowStockThreshold(
                 lowStockThreshold);
-
 
         // Validate inventory state
 
@@ -165,12 +158,10 @@ public class InventoryService {
                     + "a data constraint conflict");
         }
 
-
         // Publish initial inventory notification
 
         inventoryNotificationPublisher
                 .publishInitialInventoryAlert(savedInventory);
-
 
         return mapToResponse(savedInventory);
     }
@@ -187,11 +178,9 @@ public class InventoryService {
 
         validatePositiveQuantity(quantity);
 
-
         // Lock product
 
         findProductForUpdate(productId);
-
 
         // Lock inventory
 
@@ -200,7 +189,6 @@ public class InventoryService {
 
         validateInventoryState(inventory);
 
-
         // Capture previous inventory state
 
         int previousAvailableQuantity =
@@ -208,7 +196,6 @@ public class InventoryService {
 
         int previousLowStockThreshold =
                 inventory.getLowStockThreshold();
-
 
         // Prevent integer overflow
 
@@ -219,7 +206,6 @@ public class InventoryService {
                     "Stock quantity exceeds the maximum allowed limit");
         }
 
-
         // Increase total stock
 
         inventory.setTotalQuantity(
@@ -227,12 +213,10 @@ public class InventoryService {
 
         validateInventoryState(inventory);
 
-
         // Save inventory
 
         Inventory updatedInventory =
                 inventoryRepository.saveAndFlush(inventory);
-
 
         // Evaluate inventory notification
 
@@ -241,7 +225,6 @@ public class InventoryService {
                 previousAvailableQuantity,
                 previousLowStockThreshold
         );
-
 
         return mapToResponse(updatedInventory);
     }
@@ -258,11 +241,9 @@ public class InventoryService {
 
         validatePositiveQuantity(quantity);
 
-
         // Lock product
 
         findProductForUpdate(productId);
-
 
         // Lock inventory
 
@@ -270,7 +251,6 @@ public class InventoryService {
                 findInventoryForUpdate(productId);
 
         validateInventoryState(inventory);
-
 
         // Capture previous inventory state
 
@@ -280,7 +260,6 @@ public class InventoryService {
         int previousLowStockThreshold =
                 inventory.getLowStockThreshold();
 
-
         // Protect reserved stock
 
         if (quantity > inventory.getAvailableQuantity()) {
@@ -289,7 +268,6 @@ public class InventoryService {
                     "Insufficient available stock");
         }
 
-
         // Decrease total stock
 
         inventory.setTotalQuantity(
@@ -297,12 +275,10 @@ public class InventoryService {
 
         validateInventoryState(inventory);
 
-
         // Save inventory
 
         Inventory updatedInventory =
                 inventoryRepository.saveAndFlush(inventory);
-
 
         // Evaluate low-stock and out-of-stock alerts
 
@@ -311,7 +287,6 @@ public class InventoryService {
                 previousAvailableQuantity,
                 previousLowStockThreshold
         );
-
 
         return mapToResponse(updatedInventory);
     }
@@ -328,11 +303,9 @@ public class InventoryService {
 
         validatePositiveQuantity(quantity);
 
-
         // Verify and lock product
 
         Product product = findProductForUpdate(productId);
-
 
         // Prevent reservations for unavailable products
 
@@ -344,14 +317,12 @@ public class InventoryService {
                     "Product is not available for purchase");
         }
 
-
         // Lock inventory
 
         Inventory inventory =
                 findInventoryForUpdate(productId);
 
         validateInventoryState(inventory);
-
 
         // Capture previous inventory state
 
@@ -361,7 +332,6 @@ public class InventoryService {
         int previousLowStockThreshold =
                 inventory.getLowStockThreshold();
 
-
         // Check available stock
 
         if (quantity > inventory.getAvailableQuantity()) {
@@ -370,7 +340,6 @@ public class InventoryService {
                     "Insufficient available stock");
         }
 
-
         // Reserve stock
 
         inventory.setReservedQuantity(
@@ -378,12 +347,10 @@ public class InventoryService {
 
         validateInventoryState(inventory);
 
-
         // Save inventory
 
         Inventory updatedInventory =
                 inventoryRepository.saveAndFlush(inventory);
-
 
         // Evaluate available inventory after reservation
 
@@ -392,7 +359,6 @@ public class InventoryService {
                 previousAvailableQuantity,
                 previousLowStockThreshold
         );
-
 
         return mapToResponse(updatedInventory);
     }
@@ -409,7 +375,6 @@ public class InventoryService {
 
         validatePositiveQuantity(quantity);
 
-
         // Lock product, including soft-deleted products
 
         productRepository
@@ -418,14 +383,12 @@ public class InventoryService {
                         new ProductNotFoundException(
                                 "Product not found"));
 
-
         // Lock inventory
 
         Inventory inventory =
                 findInventoryForUpdate(productId);
 
         validateInventoryState(inventory);
-
 
         // Capture previous inventory state
 
@@ -435,7 +398,6 @@ public class InventoryService {
         int previousLowStockThreshold =
                 inventory.getLowStockThreshold();
 
-
         // Prevent releasing more than reserved
 
         if (quantity > inventory.getReservedQuantity()) {
@@ -444,7 +406,6 @@ public class InventoryService {
                     "Cannot release more than the reserved quantity");
         }
 
-
         // Release reserved stock
 
         inventory.setReservedQuantity(
@@ -452,12 +413,10 @@ public class InventoryService {
 
         validateInventoryState(inventory);
 
-
         // Save inventory
 
         Inventory updatedInventory =
                 inventoryRepository.saveAndFlush(inventory);
-
 
         // Evaluate inventory status change
 
@@ -466,7 +425,6 @@ public class InventoryService {
                 previousAvailableQuantity,
                 previousLowStockThreshold
         );
-
 
         return mapToResponse(updatedInventory);
     }
@@ -483,7 +441,6 @@ public class InventoryService {
 
         validatePositiveQuantity(quantity);
 
-
         // Lock product, including soft-deleted products
 
         productRepository
@@ -492,14 +449,12 @@ public class InventoryService {
                         new ProductNotFoundException(
                                 "Product not found"));
 
-
         // Lock inventory
 
         Inventory inventory =
                 findInventoryForUpdate(productId);
 
         validateInventoryState(inventory);
-
 
         // Capture previous inventory state
 
@@ -509,7 +464,6 @@ public class InventoryService {
         int previousLowStockThreshold =
                 inventory.getLowStockThreshold();
 
-
         // Ensure sufficient reserved stock
 
         if (quantity > inventory.getReservedQuantity()) {
@@ -518,12 +472,10 @@ public class InventoryService {
                     "Cannot confirm more than the reserved quantity");
         }
 
-
         // Deduct total stock
 
         inventory.setTotalQuantity(
                 inventory.getTotalQuantity() - quantity);
-
 
         // Deduct reserved stock
 
@@ -532,12 +484,10 @@ public class InventoryService {
 
         validateInventoryState(inventory);
 
-
         // Save inventory
 
         Inventory updatedInventory =
                 inventoryRepository.saveAndFlush(inventory);
-
 
         // Evaluate inventory status change.
         // Normally available quantity remains unchanged.
@@ -547,7 +497,6 @@ public class InventoryService {
                 previousAvailableQuantity,
                 previousLowStockThreshold
         );
-
 
         return mapToResponse(updatedInventory);
     }
@@ -565,12 +514,10 @@ public class InventoryService {
 
         findProductOrThrow(productId);
 
-
         // Retrieve inventory
 
         Inventory inventory =
                 findInventoryOrThrow(productId);
-
 
         return mapToResponse(inventory);
     }
@@ -636,11 +583,9 @@ public class InventoryService {
                     "Low stock threshold must be zero or greater");
         }
 
-
         // Verify and lock product
 
         findProductForUpdate(productId);
-
 
         // Lock inventory
 
@@ -648,7 +593,6 @@ public class InventoryService {
                 findInventoryForUpdate(productId);
 
         validateInventoryState(inventory);
-
 
         // Capture previous inventory state
 
@@ -658,19 +602,16 @@ public class InventoryService {
         int previousLowStockThreshold =
                 inventory.getLowStockThreshold();
 
-
         // Update threshold
 
         inventory.setLowStockThreshold(lowStockThreshold);
 
         validateInventoryState(inventory);
 
-
         // Save inventory
 
         Inventory updatedInventory =
                 inventoryRepository.saveAndFlush(inventory);
-
 
         // Evaluate stock status using updated threshold
 
@@ -679,7 +620,6 @@ public class InventoryService {
                 previousAvailableQuantity,
                 previousLowStockThreshold
         );
-
 
         return mapToResponse(updatedInventory);
     }
@@ -697,6 +637,122 @@ public class InventoryService {
 
         return inventoryConfigurationService
                 .getDefaultLowStockThreshold(settings);
+    }
+
+
+    // ==========================================
+    // 13. RESTORE PURCHASED STOCK
+    // ==========================================
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    InventoryResponse restorePurchasedStock(
+            Long productId,
+            int quantity) {
+
+        // 1. Validate product ID
+
+        if (productId == null || productId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Product ID must be positive");
+        }
+
+        // 2. Validate restoration quantity
+
+        validatePositiveQuantity(quantity);
+
+        // 3. Lock product, including inactive
+        // and soft-deleted products
+
+        productRepository
+                .findByIdForInventoryUpdate(productId)
+                .orElseThrow(() ->
+                        new ProductNotFoundException(
+                                "Product not found"));
+
+        // 4. Lock inventory
+
+        Inventory inventory =
+                findInventoryForUpdate(productId);
+
+        // 5. Validate existing inventory state
+
+        validateInventoryState(inventory);
+
+        // 6. Capture previous inventory state
+
+        int previousAvailableQuantity =
+                inventory.getAvailableQuantity();
+
+        int previousLowStockThreshold =
+                inventory.getLowStockThreshold();
+
+        int previousTotalQuantity =
+                inventory.getTotalQuantity();
+
+        int previousReservedQuantity =
+                inventory.getReservedQuantity();
+
+        // 7. Prevent integer overflow
+
+        if (quantity > Integer.MAX_VALUE
+                - previousTotalQuantity) {
+
+            throw new InvalidStockOperationException(
+                    "Restored stock exceeds the maximum allowed limit");
+        }
+
+        // 8. Restore purchased quantity
+        //
+        // Purchased stock was already deducted
+        // during successful payment confirmation.
+        //
+        // Restore total quantity only.
+        // Do not modify reserved quantity.
+
+        inventory.setTotalQuantity(
+                previousTotalQuantity + quantity);
+
+        // 9. Verify reserved stock remains unchanged
+
+        if (inventory.getReservedQuantity()
+                != previousReservedQuantity) {
+
+            throw new InvalidStockOperationException(
+                    "Reserved quantity cannot change "
+                    + "during purchased stock restoration");
+        }
+
+        // 10. Validate restored inventory state
+
+        validateInventoryState(inventory);
+
+        // 11. Verify available stock restoration
+
+        if (inventory.getAvailableQuantity()
+                != previousAvailableQuantity + quantity) {
+
+            throw new InvalidStockOperationException(
+                    "Restored available quantity is inconsistent");
+        }
+
+        // 12. Persist inventory within the existing
+        // cancellation transaction
+
+        Inventory updatedInventory =
+                inventoryRepository.saveAndFlush(inventory);
+
+        // 13. Preserve inventory notification behavior
+
+        publishInventoryStatusChange(
+                updatedInventory,
+                previousAvailableQuantity,
+                previousLowStockThreshold
+        );
+
+        // 14. Return updated inventory
+
+        return mapToResponse(updatedInventory);
     }
 
 
@@ -826,7 +882,6 @@ public class InventoryService {
         int currentLowStockThreshold =
                 inventory.getLowStockThreshold();
 
-
         // Ignore changes when both available quantity
         // and low-stock threshold remain unchanged.
 
@@ -839,7 +894,6 @@ public class InventoryService {
             return;
         }
 
-
         // Ignore stock recovery from OUT_OF_STOCK
         // to LOW_STOCK or IN_STOCK.
 
@@ -848,7 +902,6 @@ public class InventoryService {
 
             return;
         }
-
 
         // Delegate stock status evaluation to publisher.
 
@@ -927,11 +980,11 @@ public class InventoryService {
             return requestedThreshold;
         }
 
-
         // Use configured default when no custom
         // threshold is supplied.
 
         return inventoryConfigurationService
                 .getDefaultLowStockThreshold(settings);
     }
+
 }

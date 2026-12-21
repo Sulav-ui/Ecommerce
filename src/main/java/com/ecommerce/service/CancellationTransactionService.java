@@ -15,6 +15,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import com.ecommerce.dto.AdminCancellationRequest;
 import com.ecommerce.dto.CancellationRetryRequest;
@@ -79,6 +80,9 @@ public class CancellationTransactionService {
 
     private final CancellationValidationService validationService;
 
+    private final CancellationInventoryService
+            cancellationInventoryService;
+
 
     // ==========================================
     // 3. CONSTRUCTOR
@@ -91,15 +95,32 @@ public class CancellationTransactionService {
             PaymentRepository paymentRepository,
             PaymentRefundRepository paymentRefundRepository,
             ShipmentRepository shipmentRepository,
-            CancellationValidationService validationService) {
+            CancellationValidationService validationService,
+            CancellationInventoryService cancellationInventoryService) {
 
-        this.cancellationRepository = cancellationRepository;
-        this.orderRepository = orderRepository;
-        this.customerRepository = customerRepository;
-        this.paymentRepository = paymentRepository;
-        this.paymentRefundRepository = paymentRefundRepository;
-        this.shipmentRepository = shipmentRepository;
-        this.validationService = validationService;
+        this.cancellationRepository =
+                cancellationRepository;
+
+        this.orderRepository =
+                orderRepository;
+
+        this.customerRepository =
+                customerRepository;
+
+        this.paymentRepository =
+                paymentRepository;
+
+        this.paymentRefundRepository =
+                paymentRefundRepository;
+
+        this.shipmentRepository =
+                shipmentRepository;
+
+        this.validationService =
+                validationService;
+
+        this.cancellationInventoryService =
+                cancellationInventoryService;
     }
 
 
@@ -144,6 +165,7 @@ public class CancellationTransactionService {
     private Customer getRequester(String email) {
 
         if (email == null || email.isBlank()) {
+
             throw new AccessDeniedException(
                     "Authenticated requester is required"
             );
@@ -157,7 +179,9 @@ public class CancellationTransactionService {
                         )
                 );
 
-        validationService.validateActiveRequester(requester);
+        validationService.validateActiveRequester(
+                requester
+        );
 
         return requester;
     }
@@ -333,7 +357,11 @@ public class CancellationTransactionService {
                         )
                 );
 
+        // Lock order first.
+
         Order order = lockOrder(orderId);
+
+        // Lock cancellation.
 
         OrderCancellation cancellation =
                 cancellationRepository
@@ -344,7 +372,11 @@ public class CancellationTransactionService {
                                 )
                         );
 
+        // Lock payment.
+
         Payment payment = lockPayment(orderId);
+
+        // Lock shipment, if one exists.
 
         Shipment shipment = lockShipment(orderId);
 
@@ -410,6 +442,7 @@ public class CancellationTransactionService {
             OrderCancellationRequest request) {
 
         if (request == null) {
+
             throw new IllegalArgumentException(
                     "Cancellation request is required"
             );
@@ -447,6 +480,7 @@ public class CancellationTransactionService {
             AdminCancellationRequest request) {
 
         if (request == null) {
+
             throw new IllegalArgumentException(
                     "Administrator cancellation request is required"
             );
@@ -458,7 +492,9 @@ public class CancellationTransactionService {
                 requester
         );
 
-        Order order = lockOrder(request.getOrderId());
+        Order order = lockOrder(
+                request.getOrderId()
+        );
 
         return createCancellation(
                 order,
@@ -507,7 +543,7 @@ public class CancellationTransactionService {
                         .findByOrderIdForUpdate(order.getId())
                         .orElse(null);
 
-        // Return the existing result for an identical request.
+        // Return existing result for identical request.
 
         if (existingCancellation != null) {
 
@@ -521,15 +557,23 @@ public class CancellationTransactionService {
                     scopedIdempotencyKey
             );
 
-            return mapToPreparation(existingCancellation);
+            return mapToPreparation(
+                    existingCancellation
+            );
         }
 
-        Payment payment = lockPayment(order.getId());
+        Payment payment = lockPayment(
+                order.getId()
+        );
 
-        Shipment shipment = lockShipment(order.getId());
+        Shipment shipment = lockShipment(
+                order.getId()
+        );
 
         BigDecimal pendingRefundAmount =
-                getPendingRefundAmount(payment.getId());
+                getPendingRefundAmount(
+                        payment.getId()
+                );
 
         validationService.validateNewCancellation(
                 order,
@@ -545,7 +589,9 @@ public class CancellationTransactionService {
         );
 
         BigDecimal successfulRefundAmount =
-                getSuccessfulRefundAmount(payment.getId());
+                getSuccessfulRefundAmount(
+                        payment.getId()
+                );
 
         if (successfulRefundAmount.compareTo(
                 payment.getRefundedAmount()) != 0) {
@@ -557,7 +603,9 @@ public class CancellationTransactionService {
 
         BigDecimal refundAmount =
                 validationService
-                        .calculateRemainingRefundAmount(payment);
+                        .calculateRemainingRefundAmount(
+                                payment
+                        );
 
         LocalDateTime now = LocalDateTime.now();
 
@@ -606,7 +654,9 @@ public class CancellationTransactionService {
                 payment.getRefundedAmount()
         );
 
-        cancellation.setRefundAmount(refundAmount);
+        cancellation.setRefundAmount(
+                refundAmount
+        );
 
         cancellation.setConfirmedRefundAmount(
                 BigDecimal.ZERO
@@ -641,7 +691,9 @@ public class CancellationTransactionService {
                         cancellation
                 );
 
-        return mapToPreparation(savedCancellation);
+        return mapToPreparation(
+                savedCancellation
+        );
     }
 
 
@@ -660,6 +712,7 @@ public class CancellationTransactionService {
                 context.cancellation();
 
         if (cancellation.isTerminal()) {
+
             return mapToPreparation(cancellation);
         }
 
@@ -670,7 +723,7 @@ public class CancellationTransactionService {
             );
         }
 
-        // Failed operations must use the controlled retry path.
+        // Failed operations must use controlled retry.
 
         if (cancellation.isFailed()) {
 
@@ -695,6 +748,8 @@ public class CancellationTransactionService {
 
         LocalDateTime now = LocalDateTime.now();
 
+        // Transition REQUESTED to PROCESSING.
+
         if (cancellation.isRequested()) {
 
             validationService.validateStatusTransition(
@@ -709,12 +764,18 @@ public class CancellationTransactionService {
             cancellation.setProcessingStartedAt(now);
         }
 
+        // Generate the refund key only once.
+
         if (cancellation.isRefundRequired()
+
                 && !cancellation.isRefundConfirmed()
+
                 && cancellation.getRefundIdempotencyKey() == null) {
 
             cancellation.setRefundIdempotencyKey(
-                    generateRefundIdempotencyKey(cancellation)
+                    generateRefundIdempotencyKey(
+                            cancellation
+                    )
             );
         }
 
@@ -731,7 +792,9 @@ public class CancellationTransactionService {
                         cancellation
                 );
 
-        return mapToPreparation(savedCancellation);
+        return mapToPreparation(
+                savedCancellation
+        );
     }
 
 
@@ -762,6 +825,7 @@ public class CancellationTransactionService {
         }
 
         if (refund.getAmount() == null
+
                 || refund.getAmount().compareTo(
                         cancellation.getRefundAmount()) != 0) {
 
@@ -789,6 +853,7 @@ public class CancellationTransactionService {
         }
 
         if (cancellation.getPaymentRefund() != null
+
                 && !Objects.equals(
                         cancellation.getPaymentRefund().getId(),
                         refund.getId())) {
@@ -817,6 +882,7 @@ public class CancellationTransactionService {
                 context.cancellation();
 
         if (cancellation.isTerminal()) {
+
             return mapToPreparation(cancellation);
         }
 
@@ -847,6 +913,14 @@ public class CancellationTransactionService {
                 cancellation,
                 refund
         );
+
+        // Prevent an already confirmed refund from
+        // returning to REFUND_PENDING.
+
+        if (cancellation.isRefundConfirmed()) {
+
+            return mapToPreparation(cancellation);
+        }
 
         LocalDateTime now = LocalDateTime.now();
 
@@ -899,6 +973,7 @@ public class CancellationTransactionService {
                 context.cancellation();
 
         if (cancellation.isCompleted()) {
+
             return mapToPreparation(cancellation);
         }
 
@@ -965,8 +1040,7 @@ public class CancellationTransactionService {
             cancellation.setRefundConfirmedAt(now);
         }
 
-        // A confirmed refund cannot remain REFUND_PENDING.
-        // Validate the transition before changing the status.
+        // Confirmed refunds cannot remain REFUND_PENDING.
 
         validationService.validateStatusTransition(
                 cancellation.getCancellationStatus(),
@@ -1015,6 +1089,7 @@ public class CancellationTransactionService {
                 context.cancellation();
 
         if (cancellation.isCompleted()) {
+
             return mapToPreparation(cancellation);
         }
 
@@ -1043,12 +1118,14 @@ public class CancellationTransactionService {
             int maximumLength) {
 
         if (value == null || value.isBlank()) {
+
             return null;
         }
 
         String normalized = value.strip();
 
         if (normalized.length() <= maximumLength) {
+
             return normalized;
         }
 
@@ -1091,6 +1168,7 @@ public class CancellationTransactionService {
                 context.cancellation();
 
         if (cancellation.isTerminal()) {
+
             return mapToPreparation(cancellation);
         }
 
@@ -1139,7 +1217,9 @@ public class CancellationTransactionService {
 
         boolean requiresManualReview =
                 cancellation.isManualReviewRequired()
+
                 || manualReviewRequired
+
                 || cancellation.getRetryCount()
                         >= validationService.getMaxRetryCount();
 
@@ -1292,7 +1372,7 @@ public class CancellationTransactionService {
         cancellation.setDispatchBlocked(true);
 
         // Never generate a replacement refund key here.
-        // Existing gateway operations must be reconciled first.
+        // Existing gateway operations must be reconciled.
 
         return mapToPreparation(
                 cancellationRepository.saveAndFlush(
@@ -1399,29 +1479,207 @@ public class CancellationTransactionService {
 
         Long paymentId =
                 cancellation.getPayment() != null
+
                         ? cancellation.getPayment().getId()
+
                         : null;
 
         Long paymentRefundId =
                 cancellation.getPaymentRefund() != null
+
                         ? cancellation.getPaymentRefund().getId()
+
                         : null;
 
         return new CancellationPreparation(
+
                 cancellation.getId(),
+
                 cancellation.getOrder().getId(),
+
                 paymentId,
+
                 paymentRefundId,
+
                 cancellation.getCancellationNumber(),
+
                 cancellation.getRefundAmount(),
+
                 cancellation.getCurrency(),
+
                 cancellation.getRefundIdempotencyKey(),
+
                 cancellation.getCancellationStatus(),
+
                 cancellation.isRefundRequired(),
+
                 cancellation.isRefundConfirmed(),
+
                 cancellation.isFinanciallyReconciled(),
+
                 cancellation.isManualReviewRequired(),
+
                 cancellation.getVersion()
         );
     }
+
+
+    // ==========================================
+    // 37. RESTORE INVENTORY DURING FINALIZATION
+    // ==========================================
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    void restoreInventoryDuringFinalization(
+            Long cancellationId) {
+
+        // 1. Validate cancellation ID.
+
+        if (cancellationId == null
+                || cancellationId <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Valid cancellation ID is required"
+            );
+        }
+
+        // 2. Lock cancellation context.
+        //
+        // Order -> Cancellation -> Payment -> Shipment
+
+        LockedCancellationContext context =
+                lockCancellationContext(cancellationId);
+
+        OrderCancellation cancellation =
+                context.cancellation();
+
+        // 3. Handle already completed cancellations.
+
+        if (cancellation.isCompleted()) {
+
+            if (!cancellation.isInventoryRestored()
+
+                    || cancellation.getInventoryRestoredAt()
+                            == null) {
+
+                throw new OrderCancellationNotAllowedException(
+                        "Completed cancellation has inconsistent "
+                        + "inventory restoration state"
+                );
+            }
+
+            return;
+        }
+
+        // 4. Prevent restoration during manual review.
+
+        if (cancellation.isManualReviewRequired()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation requires manual review"
+            );
+        }
+
+        // 5. Validate cancellation processing status.
+
+        if (!cancellation.isProcessing()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation must be processing "
+                    + "before inventory restoration"
+            );
+        }
+
+        // 6. Verify dispatch protection.
+
+        if (!cancellation.isDispatchBlocked()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Order dispatch must be blocked"
+            );
+        }
+
+        // 7. Require financial reconciliation.
+
+        if (!cancellation.isFinanciallyReconciled()) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Cancellation refund is not financially reconciled"
+            );
+        }
+
+        // 8. Validate persisted financial completion.
+
+        validationService.validateCancellationCompletion(
+
+                cancellation,
+
+                context.payment(),
+
+                context.shipment(),
+
+                getSuccessfulRefundAmount(
+                        context.payment().getId()
+                ),
+
+                getPendingRefundAmount(
+                        context.payment().getId()
+                )
+        );
+
+        // 9. Prevent duplicate inventory restoration.
+
+        if (cancellation.isInventoryRestored()) {
+
+            if (cancellation.getInventoryRestoredAt()
+                    == null) {
+
+                throw new OrderCancellationNotAllowedException(
+                        "Inventory restoration timestamp is missing"
+                );
+            }
+
+            return;
+        }
+
+        // 10. Restore original purchased quantities.
+        //
+        // CancellationInventoryService validates
+        // confirmed stock reservations and restores
+        // inventory within the existing transaction.
+
+        cancellationInventoryService
+                .restoreCancelledOrderInventory(
+                        cancellationId
+                );
+
+        // 11. Verify inventory restoration marker.
+
+        if (!cancellation.isInventoryRestored()
+
+                || cancellation.getInventoryRestoredAt()
+                        == null) {
+
+            throw new OrderCancellationNotAllowedException(
+                    "Inventory restoration was not completed"
+            );
+        }
+
+        // ======================================
+        // UPCOMING FINALIZATION
+        // ======================================
+        //
+        // Cancel undispatched shipment.
+        //
+        // Update order status to CANCELLED.
+        //
+        // Update cancellation status to COMPLETED.
+        //
+        // Publish cancellation notification.
+        //
+        // These operations must participate in
+        // the same finalization transaction.
+        //
+        // Do not independently commit restoration.
+    }
+
 }

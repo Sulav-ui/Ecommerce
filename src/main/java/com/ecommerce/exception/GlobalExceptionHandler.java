@@ -20,8 +20,10 @@ import org.springframework.security.access.AccessDeniedException;
 
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -73,16 +75,12 @@ public class GlobalExceptionHandler {
         CouponUsageNotFoundException.class,
 
         NotificationNotFoundException.class,
-        
+
         ShipmentNotFoundException.class,
 
         SettingNotFoundException.class,
-        
-        OrderCancellationNotFoundException.class,
-        
-        OrderCancellationNotAllowedException.class,
-        
-        DuplicateOrderCancellationException.class
+
+        OrderCancellationNotFoundException.class
 
     })
     public ResponseEntity<ErrorResponse> handleNotFound(
@@ -160,12 +158,16 @@ public class GlobalExceptionHandler {
         InvalidCouponUsageStatusException.class,
 
         InvalidNotificationStatusException.class,
-        
+
         DuplicateShipmentException.class,
-        
+
         DuplicateTrackingNumberException.class,
-        
-        InvalidShipmentStatusException.class
+
+        InvalidShipmentStatusException.class,
+
+        OrderCancellationNotAllowedException.class,
+
+        DuplicateOrderCancellationException.class
 
     })
     public ResponseEntity<ErrorResponse> handleConflict(
@@ -309,7 +311,7 @@ public class GlobalExceptionHandler {
                 HttpStatus.BAD_GATEWAY,
 
                 "Payment gateway is temporarily unavailable. "
-                + "Please check your payment status before retrying.",
+                        + "Please check your payment status before retrying.",
 
                 request
         );
@@ -351,9 +353,11 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
 
-        HttpStatusCode status = ex.getStatusCode();
+        HttpStatusCode status =
+                ex.getStatusCode();
 
-        String message = ex.getReason();
+        String message =
+                ex.getReason();
 
         if (message == null || message.isBlank()) {
 
@@ -381,12 +385,11 @@ public class GlobalExceptionHandler {
             MethodArgumentNotValidException ex
     ) {
 
-        Map<String, String> errors = new HashMap<>();
+        Map<String, String> errors =
+                new HashMap<>();
 
         ex.getBindingResult()
-
                 .getFieldErrors()
-
                 .forEach(error -> errors.put(
 
                         error.getField(),
@@ -395,9 +398,7 @@ public class GlobalExceptionHandler {
                 ));
 
         return ResponseEntity
-
                 .status(HttpStatus.BAD_REQUEST)
-
                 .body(errors);
     }
 
@@ -416,7 +417,7 @@ public class GlobalExceptionHandler {
 
         String message =
                 "Invalid value for parameter: "
-                + ex.getName();
+                        + ex.getName();
 
         return buildErrorResponse(
 
@@ -443,7 +444,7 @@ public class GlobalExceptionHandler {
 
         String message =
                 "Required parameter is missing: "
-                + ex.getParameterName();
+                        + ex.getParameterName();
 
         return buildErrorResponse(
 
@@ -492,7 +493,9 @@ public class GlobalExceptionHandler {
     ) {
 
         logger.warn(
+
                 "Concurrent modification detected for {}",
+
                 request.getRequestURI()
         );
 
@@ -501,7 +504,7 @@ public class GlobalExceptionHandler {
                 HttpStatus.CONFLICT,
 
                 "The resource has been modified by another "
-                + "operation. Refresh and try again.",
+                        + "operation. Refresh and try again.",
 
                 request
         );
@@ -521,7 +524,9 @@ public class GlobalExceptionHandler {
     ) {
 
         logger.warn(
+
                 "Database locking conflict for {}",
+
                 request.getRequestURI()
         );
 
@@ -530,7 +535,7 @@ public class GlobalExceptionHandler {
                 HttpStatus.CONFLICT,
 
                 "The resource is currently being modified "
-                + "by another operation. Please try again.",
+                        + "by another operation. Please try again.",
 
                 request
         );
@@ -550,8 +555,11 @@ public class GlobalExceptionHandler {
     ) {
 
         logger.error(
+
                 "Internal application state error for {}",
+
                 request.getRequestURI(),
+
                 ex
         );
 
@@ -560,7 +568,7 @@ public class GlobalExceptionHandler {
                 HttpStatus.INTERNAL_SERVER_ERROR,
 
                 "An internal application error occurred. "
-                + "Please try again later.",
+                        + "Please try again later.",
 
                 request
         );
@@ -604,9 +612,7 @@ public class GlobalExceptionHandler {
         );
 
         return ResponseEntity
-
                 .status(status)
-
                 .body(error);
     }
 
@@ -616,8 +622,7 @@ public class GlobalExceptionHandler {
     // ==========================================
 
     private String resolveReasonPhrase(
-            HttpStatusCode status
-    ) {
+            HttpStatusCode status) {
 
         HttpStatus httpStatus =
                 HttpStatus.resolve(status.value());
@@ -628,4 +633,5 @@ public class GlobalExceptionHandler {
 
                 : "HTTP " + status.value();
     }
+
 }

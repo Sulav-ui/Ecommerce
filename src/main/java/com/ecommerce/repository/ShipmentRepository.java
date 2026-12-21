@@ -14,6 +14,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import com.ecommerce.entity.Shipment;
+
 import com.ecommerce.enums.ShipmentStatus;
 import com.ecommerce.enums.ShippingCarrier;
 
@@ -28,7 +29,8 @@ public interface ShipmentRepository extends
     // 1. FIND SHIPMENT BY ORDER ID
     // ==========================================
 
-    Optional<Shipment> findByOrderId(Long orderId);
+    Optional<Shipment> findByOrderId(
+            Long orderId);
 
 
     // ==========================================
@@ -43,7 +45,8 @@ public interface ShipmentRepository extends
     // 3. CHECK WHETHER ORDER HAS SHIPMENT
     // ==========================================
 
-    boolean existsByOrderId(Long orderId);
+    boolean existsByOrderId(
+            Long orderId);
 
 
     // ==========================================
@@ -231,23 +234,78 @@ public interface ShipmentRepository extends
 
     // ==========================================
     // 19. FIND SHIPMENTS AWAITING DISPATCH
+    // INCLUDING PAID CANCELLATION PROTECTION
     // ==========================================
 
-    @Query("""
-        SELECT s
-        FROM Shipment s
-        WHERE s.shipmentStatus = :shipmentStatus
-          AND s.shippingCarrier IS NOT NULL
-          AND s.trackingNumber IS NOT NULL
-          AND TRIM(s.trackingNumber) <> ''
-          AND (
-                s.shippingCarrier <> :otherCarrier
-                OR (
-                    s.carrierName IS NOT NULL
-                    AND TRIM(s.carrierName) <> ''
-                )
-          )
-        """)
+    @Query(
+        value = """
+            SELECT s
+            FROM Shipment s
+            JOIN s.order o
+            WHERE s.shipmentStatus = :shipmentStatus
+
+              AND o.orderStatus =
+                    com.ecommerce.enums.OrderStatus.PROCESSING
+
+              AND o.paymentStatus =
+                    com.ecommerce.enums.PaymentStatus.SUCCESS
+
+              AND s.shippingCarrier IS NOT NULL
+
+              AND s.trackingNumber IS NOT NULL
+
+              AND TRIM(s.trackingNumber) <> ''
+
+              AND (
+                    s.shippingCarrier <> :otherCarrier
+                    OR (
+                        s.carrierName IS NOT NULL
+                        AND TRIM(s.carrierName) <> ''
+                    )
+              )
+
+              AND NOT EXISTS (
+                    SELECT oc.id
+                    FROM OrderCancellation oc
+                    WHERE oc.order.id = o.id
+                      AND oc.dispatchBlocked = true
+              )
+            """,
+
+        countQuery = """
+            SELECT COUNT(s)
+            FROM Shipment s
+            JOIN s.order o
+            WHERE s.shipmentStatus = :shipmentStatus
+
+              AND o.orderStatus =
+                    com.ecommerce.enums.OrderStatus.PROCESSING
+
+              AND o.paymentStatus =
+                    com.ecommerce.enums.PaymentStatus.SUCCESS
+
+              AND s.shippingCarrier IS NOT NULL
+
+              AND s.trackingNumber IS NOT NULL
+
+              AND TRIM(s.trackingNumber) <> ''
+
+              AND (
+                    s.shippingCarrier <> :otherCarrier
+                    OR (
+                        s.carrierName IS NOT NULL
+                        AND TRIM(s.carrierName) <> ''
+                    )
+              )
+
+              AND NOT EXISTS (
+                    SELECT oc.id
+                    FROM OrderCancellation oc
+                    WHERE oc.order.id = o.id
+                      AND oc.dispatchBlocked = true
+              )
+            """
+    )
     Page<Shipment> findShipmentsReadyForDispatch(
 
             @Param("shipmentStatus")
@@ -304,6 +362,7 @@ public interface ShipmentRepository extends
     // ==========================================
 
     long countByShipmentStatus(
+
             ShipmentStatus shipmentStatus);
 
 
@@ -312,6 +371,7 @@ public interface ShipmentRepository extends
     // ==========================================
 
     long countByShippingCarrier(
+
             ShippingCarrier shippingCarrier);
 
 
@@ -320,6 +380,7 @@ public interface ShipmentRepository extends
     // ==========================================
 
     long countByOrderCustomerId(
+
             Long customerId);
 
 
@@ -414,4 +475,5 @@ public interface ShipmentRepository extends
 
             @Param("shipmentId")
             Long shipmentId);
+
 }

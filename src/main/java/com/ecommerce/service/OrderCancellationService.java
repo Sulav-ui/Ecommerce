@@ -14,23 +14,29 @@ import com.ecommerce.dto.CancellationRetryRequest;
 
 import com.ecommerce.enums.OrderCancellationStatus;
 
+import com.ecommerce.exception.OrderCancellationNotAllowedException;
 import com.ecommerce.exception.PaymentProcessingException;
 
-import com.ecommerce.service.CancellationTransactionService
-        .CancellationPreparation;
+import com.ecommerce.service.CancellationTransactionService.CancellationPreparation;
 
 @Service
 @Transactional(propagation = Propagation.NEVER)
 public class OrderCancellationService {
 
     // ==========================================
-    // 1. LOGGER
+    // 1. LOGGER AND CONSTANTS
     // ==========================================
 
     private static final Logger LOGGER =
             LoggerFactory.getLogger(
                     OrderCancellationService.class
             );
+
+    private static final String FINALIZATION_FAILED =
+            "CANCELLATION_FINALIZATION_FAILED";
+
+    private static final String FINALIZATION_REVIEW_REQUIRED =
+            "CANCELLATION_FINALIZATION_REVIEW_REQUIRED";
 
 
     // ==========================================
@@ -43,22 +49,27 @@ public class OrderCancellationService {
     private final CancellationRefundService
             cancellationRefundService;
 
+    private final CancellationFinalizationService
+            cancellationFinalizationService;
+
 
     // ==========================================
     // 3. CONSTRUCTOR
     // ==========================================
 
     public OrderCancellationService(
-            CancellationTransactionService
-                    cancellationTransactionService,
-            CancellationRefundService
-                    cancellationRefundService) {
+            CancellationTransactionService cancellationTransactionService,
+            CancellationRefundService cancellationRefundService,
+            CancellationFinalizationService cancellationFinalizationService) {
 
         this.cancellationTransactionService =
                 cancellationTransactionService;
 
         this.cancellationRefundService =
                 cancellationRefundService;
+
+        this.cancellationFinalizationService =
+                cancellationFinalizationService;
     }
 
 
@@ -71,7 +82,7 @@ public class OrderCancellationService {
             String email,
             OrderCancellationRequest request) {
 
-        // 1. Validate and persist cancellation request
+        // Validate and persist cancellation request.
 
         CancellationPreparation preparation =
                 cancellationTransactionService
@@ -82,12 +93,12 @@ public class OrderCancellationService {
 
         LOGGER.info(
                 "Customer cancellation requested. "
-                + "Cancellation ID: {}, Order ID: {}",
+                        + "Cancellation ID: {}, Order ID: {}",
                 preparation.cancellationId(),
                 preparation.orderId()
         );
 
-        // 2. Process cancellation outside database transaction
+        // Process outside database transaction.
 
         return processPreparation(preparation);
     }
@@ -102,8 +113,6 @@ public class OrderCancellationService {
             String email,
             AdminCancellationRequest request) {
 
-        // 1. Validate and persist cancellation request
-
         CancellationPreparation preparation =
                 cancellationTransactionService
                         .createAdminCancellation(
@@ -113,12 +122,10 @@ public class OrderCancellationService {
 
         LOGGER.info(
                 "Administrator cancellation requested. "
-                + "Cancellation ID: {}, Order ID: {}",
+                        + "Cancellation ID: {}, Order ID: {}",
                 preparation.cancellationId(),
                 preparation.orderId()
         );
-
-        // 2. Process cancellation
 
         return processPreparation(preparation);
     }
@@ -150,37 +157,36 @@ public class OrderCancellationService {
 
         validatePreparation(preparation);
 
-        // 1. Return existing terminal cancellation
+        // Return terminal, failed or manual-review cancellation.
 
-        if (isTerminal(preparation)) {
-
-            return preparation;
-        }
-
-        // 2. Do not process manual review automatically
-
-        if (preparation.manualReviewRequired()) {
+        if (shouldStopProcessing(preparation)) {
 
             return preparation;
         }
 
-        // 3. Failed cancellations require retry preparation
+        // Finalize an already reconciled PROCESSING cancellation.
 
-        if (preparation.cancellationStatus()
-                == OrderCancellationStatus.FAILED) {
-
-            return preparation;
-        }
-
-        // 4. Financially reconciled cancellations can
-        // proceed directly to finalization preparation
-
-        if (preparation.financiallyReconciled()) {
+        if (isReadyForFinalization(preparation)) {
 
             return prepareFinalCancellation(preparation);
         }
 
-        // 5. Prepare cancellation processing
+        // Reconcile existing pending refund instead of
+        // initiating another refund.
+
+        if (preparation.cancellationStatus()
+                == OrderCancellationStatus.REFUND_PENDING) {
+
+            CancellationPreparation refundResult =
+                    cancellationRefundService
+                            .reconcileRefund(
+                                    preparation.cancellationId()
+                            );
+
+            return handleRefundResult(refundResult);
+        }
+
+        // Prepare REQUESTED or interrupted PROCESSING cancellation.
 
         CancellationPreparation processing =
                 cancellationTransactionService
@@ -188,25 +194,37 @@ public class OrderCancellationService {
                                 preparation.cancellationId()
                         );
 
-        // 6. Recheck persisted state
+        validatePreparation(processing);
 
-        if (isTerminal(processing)
-                || processing.manualReviewRequired()
+        // Recheck persisted state.
 
-                || processing.cancellationStatus()
-                    == OrderCancellationStatus.FAILED) {
+        if (shouldStopProcessing(processing)) {
 
             return processing;
         }
 
-        // 7. Check whether refund is already reconciled
+        // Handle orders that are already fully refunded.
 
-        if (processing.financiallyReconciled()) {
+        if (isReadyForFinalization(processing)) {
 
             return prepareFinalCancellation(processing);
         }
 
-        // 8. Execute required refund
+        // Handle cancellation that now references a pending refund.
+
+        if (processing.cancellationStatus()
+                == OrderCancellationStatus.REFUND_PENDING) {
+
+            CancellationPreparation refundResult =
+                    cancellationRefundService
+                            .reconcileRefund(
+                                    processing.cancellationId()
+                            );
+
+            return handleRefundResult(refundResult);
+        }
+
+        // Execute required refund.
 
         if (processing.refundRequired()) {
 
@@ -227,6 +245,25 @@ public class OrderCancellationService {
             CancellationPreparation preparation) {
 
         validatePreparation(preparation);
+
+        if (shouldStopProcessing(preparation)) {
+
+            return preparation;
+        }
+
+        // Never issue another refund after reconciliation.
+
+        if (isReadyForFinalization(preparation)) {
+
+            return prepareFinalCancellation(preparation);
+        }
+
+        if (preparation.financiallyReconciled()) {
+
+            throw new PaymentProcessingException(
+                    "Reconciled cancellation has an invalid status"
+            );
+        }
 
         if (!preparation.refundRequired()) {
 
@@ -252,16 +289,14 @@ public class OrderCancellationService {
         }
 
         if (preparation.refundIdempotencyKey() == null
-
-                || preparation.refundIdempotencyKey()
-                        .isBlank()) {
+                || preparation.refundIdempotencyKey().isBlank()) {
 
             throw new PaymentProcessingException(
                     "Cancellation refund idempotency key is missing"
             );
         }
 
-        // Execute refund using the shared refund service
+        // Execute refund using shared refund service.
 
         CancellationPreparation refundResult =
                 cancellationRefundService.processRefund(
@@ -281,27 +316,27 @@ public class OrderCancellationService {
 
         validatePreparation(preparation);
 
-        // 1. Return terminal cancellation
+        // Return terminal cancellation.
 
         if (isTerminal(preparation)) {
 
             return preparation;
         }
 
-        // 2. Stop if manual review is required
+        // Stop if manual review is required.
 
         if (preparation.manualReviewRequired()) {
 
             LOGGER.warn(
                     "Cancellation requires manual review. "
-                    + "Cancellation ID: {}",
+                            + "Cancellation ID: {}",
                     preparation.cancellationId()
             );
 
             return preparation;
         }
 
-        // 3. Stop if cancellation has failed
+        // Failed cancellations require controlled retry.
 
         if (preparation.cancellationStatus()
                 == OrderCancellationStatus.FAILED) {
@@ -309,28 +344,28 @@ public class OrderCancellationService {
             return preparation;
         }
 
-        // 4. Proceed only after financial reconciliation
+        // Finalize only after successful financial reconciliation.
 
-        if (preparation.financiallyReconciled()) {
+        if (isReadyForFinalization(preparation)) {
 
             return prepareFinalCancellation(preparation);
         }
 
-        // 5. Return pending refund state
+        // Return pending refund state.
 
         if (preparation.cancellationStatus()
                 == OrderCancellationStatus.REFUND_PENDING) {
 
             LOGGER.info(
                     "Cancellation is awaiting refund confirmation. "
-                    + "Cancellation ID: {}",
+                            + "Cancellation ID: {}",
                     preparation.cancellationId()
             );
 
             return preparation;
         }
 
-        // 6. Processing may require later reconciliation
+        // Processing may require later reconciliation.
 
         if (preparation.cancellationStatus()
                 == OrderCancellationStatus.PROCESSING) {
@@ -345,7 +380,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 10. PREPARE FINAL CANCELLATION
+    // 10. FINALIZE CANCELLATION
     // ==========================================
 
     private CancellationPreparation prepareFinalCancellation(
@@ -353,19 +388,12 @@ public class OrderCancellationService {
 
         validatePreparation(preparation);
 
-        if (isTerminal(preparation)
-                || preparation.manualReviewRequired()) {
+        if (shouldStopProcessing(preparation)) {
 
             return preparation;
         }
 
-        if (preparation.cancellationStatus()
-                == OrderCancellationStatus.FAILED) {
-
-            return preparation;
-        }
-
-        // 1. Require verified financial reconciliation
+        // Require successful financial reconciliation.
 
         if (!preparation.financiallyReconciled()) {
 
@@ -374,45 +402,144 @@ public class OrderCancellationService {
             );
         }
 
-        // 2. Verify persisted financial state
+        // Require correct cancellation status.
 
-        CancellationPreparation verified =
-                cancellationTransactionService
-                        .verifyFinancialCompletion(
-                                preparation.cancellationId()
-                        );
+        if (preparation.cancellationStatus()
+                != OrderCancellationStatus.PROCESSING) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation is not ready for finalization"
+            );
+        }
+
+        Long cancellationId =
+                preparation.cancellationId();
 
         LOGGER.info(
-                "Cancellation financial reconciliation completed. "
-                + "Cancellation ID: {}, Order ID: {}",
-                verified.cancellationId(),
-                verified.orderId()
+                "Beginning cancellation finalization. "
+                        + "Cancellation ID: {}, Order ID: {}",
+                cancellationId,
+                preparation.orderId()
         );
 
-        // ======================================
-        // UPCOMING FINALIZATION INTEGRATION
-        // ======================================
-        //
-        // Step 32.13:
-        // Restore purchased inventory exactly once.
-        //
-        // Step 32.14:
-        // Cancel undispatched shipment.
-        //
-        // Step 32.15:
-        // Complete cancellation and publish notification.
-        //
-        // These operations must be performed within
-        // one atomic database transaction.
-        //
-        // Do not mark cancellation COMPLETED here.
+        try {
 
-        return verified;
+            // Execute finalization in a separate database transaction.
+            //
+            // 1. Verify financial reconciliation.
+            // 2. Cancel undispatched shipment.
+            // 3. Restore purchased inventory.
+            // 4. Mark order CANCELLED.
+            // 5. Mark cancellation COMPLETED.
+            // 6. Publish notification.
+
+            CancellationPreparation completed =
+                    cancellationFinalizationService
+                            .finalizeCancellation(
+                                    cancellationId
+                            );
+
+            validatePreparation(completed);
+
+            LOGGER.info(
+                    "Cancellation finalization returned status {}. "
+                            + "Cancellation ID: {}, Order ID: {}",
+                    completed.cancellationStatus(),
+                    completed.cancellationId(),
+                    completed.orderId()
+            );
+
+            return completed;
+
+        } catch (
+                OrderCancellationNotAllowedException exception) {
+
+            LOGGER.warn(
+                    "Cancellation finalization requires review. "
+                            + "Cancellation ID: {}",
+                    cancellationId,
+                    exception
+            );
+
+            return handleFinalizationFailure(
+                    cancellationId,
+                    FINALIZATION_REVIEW_REQUIRED,
+                    "Cancellation finalization requires manual review",
+                    true
+            );
+
+        } catch (RuntimeException exception) {
+
+            LOGGER.error(
+                    "Cancellation finalization failed. "
+                            + "Cancellation ID: {}",
+                    cancellationId,
+                    exception
+            );
+
+            return handleFinalizationFailure(
+                    cancellationId,
+                    FINALIZATION_FAILED,
+                    "Cancellation finalization failed. "
+                            + "A controlled retry is required",
+                    false
+            );
+        }
     }
 
 
     // ==========================================
-    // 11. RECONCILE CANCELLATION REFUND
+    // 11. HANDLE FINALIZATION FAILURE
+    // ==========================================
+
+    private CancellationPreparation handleFinalizationFailure(
+            Long cancellationId,
+            String failureCode,
+            String failureReason,
+            boolean manualReviewRequired) {
+
+        validateCancellationId(cancellationId);
+
+        // The finalization transaction has already rolled back.
+        // Reload the latest committed cancellation state.
+
+        CancellationPreparation latest =
+                cancellationTransactionService
+                        .getPreparation(cancellationId);
+
+        validatePreparation(latest);
+
+        // Another operation may have completed the cancellation.
+
+        if (shouldStopProcessing(latest)) {
+
+            return latest;
+        }
+
+        if (latest.cancellationStatus()
+                != OrderCancellationStatus.PROCESSING
+                && latest.cancellationStatus()
+                != OrderCancellationStatus.REFUND_PENDING) {
+
+            throw new PaymentProcessingException(
+                    "Cancellation state changed during finalization"
+            );
+        }
+
+        // Persist failure in a separate transaction.
+        // Keep the dispatch block and refund confirmation intact.
+
+        return cancellationTransactionService.markFailed(
+                cancellationId,
+                failureCode,
+                failureReason,
+                manualReviewRequired
+        );
+    }
+
+
+    // ==========================================
+    // 12. RECONCILE CANCELLATION REFUND
     // ==========================================
 
     CancellationPreparation reconcileCancellationRefund(
@@ -424,31 +551,39 @@ public class OrderCancellationService {
                 cancellationTransactionService
                         .getPreparation(cancellationId);
 
-        if (isTerminal(preparation)
-                || preparation.manualReviewRequired()) {
+        validatePreparation(preparation);
+
+        if (shouldStopProcessing(preparation)) {
 
             return preparation;
         }
 
-        if (preparation.cancellationStatus()
-                == OrderCancellationStatus.FAILED) {
-
-            return preparation;
-        }
-
-        if (preparation.financiallyReconciled()) {
-
-            return prepareFinalCancellation(preparation);
-        }
-
-        // Interrupted cancellation may not have reached
-        // refund processing yet.
+        // REQUESTED must become PROCESSING before finalization.
 
         if (preparation.cancellationStatus()
                 == OrderCancellationStatus.REQUESTED) {
 
             return processPreparation(preparation);
         }
+
+        // Already reconciled cancellation:
+        // retry only finalization, not the refund.
+
+        if (isReadyForFinalization(preparation)) {
+
+            return prepareFinalCancellation(preparation);
+        }
+
+        // Recover interrupted processing before refund creation.
+
+        if (preparation.cancellationStatus()
+                == OrderCancellationStatus.PROCESSING
+                && preparation.paymentRefundId() == null) {
+
+            return processPreparation(preparation);
+        }
+
+        // Reconcile existing gateway refund.
 
         CancellationPreparation refundResult =
                 cancellationRefundService
@@ -459,7 +594,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 12. RECONCILE VERIFIED REFUND SUCCESS
+    // 13. RECONCILE VERIFIED REFUND SUCCESS
     // ==========================================
 
     CancellationPreparation reconcileRefundSuccess(
@@ -470,8 +605,8 @@ public class OrderCancellationService {
 
         validateRefundId(refundId);
 
-        // Used by future webhook reconciliation.
-        // The refund must already be verified and persisted.
+        // Used by verified webhook reconciliation.
+        // Refund must already be verified and persisted.
 
         CancellationPreparation preparation =
                 cancellationRefundService
@@ -485,7 +620,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 13. ASSOCIATE CANCELLATION REFUND
+    // 14. ASSOCIATE CANCELLATION REFUND
     // ==========================================
 
     CancellationPreparation associateCancellationRefund(
@@ -500,7 +635,9 @@ public class OrderCancellationService {
                 cancellationTransactionService
                         .getPreparation(cancellationId);
 
-        // RefundTransactionService now persists the
+        validatePreparation(preparation);
+
+        // RefundTransactionService normally persists this
         // association when creating the refund.
 
         if (preparation.paymentRefundId() != null) {
@@ -516,9 +653,8 @@ public class OrderCancellationService {
             return preparation;
         }
 
-        if (isTerminal(preparation)
-                || preparation.financiallyReconciled()
-                || preparation.manualReviewRequired()) {
+        if (shouldStopProcessing(preparation)
+                || preparation.financiallyReconciled()) {
 
             throw new PaymentProcessingException(
                     "Cancellation cannot accept a refund association"
@@ -534,7 +670,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 14. RETRY CANCELLATION AS ADMIN
+    // 15. RETRY CANCELLATION AS ADMIN
     // ==========================================
 
     @PreAuthorize("hasRole('ADMIN')")
@@ -555,7 +691,7 @@ public class OrderCancellationService {
 
         LOGGER.info(
                 "Administrator cancellation retry requested. "
-                + "Cancellation ID: {}",
+                        + "Cancellation ID: {}",
                 cancellationId
         );
 
@@ -564,7 +700,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 15. PROCESS AUTOMATIC RETRY
+    // 16. PROCESS AUTOMATIC RETRY
     // ==========================================
 
     CancellationPreparation processAutomaticRetry(
@@ -578,18 +714,16 @@ public class OrderCancellationService {
                                 cancellationId
                         );
 
-        if (isTerminal(preparation)
-                || preparation.manualReviewRequired()
+        validatePreparation(preparation);
 
-                || preparation.cancellationStatus()
-                    == OrderCancellationStatus.FAILED) {
+        if (shouldStopProcessing(preparation)) {
 
             return preparation;
         }
 
         LOGGER.info(
                 "Processing automatic cancellation retry. "
-                + "Cancellation ID: {}",
+                        + "Cancellation ID: {}",
                 cancellationId
         );
 
@@ -598,7 +732,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 16. CHECK TERMINAL STATUS
+    // 17. CHECK TERMINAL STATUS
     // ==========================================
 
     private boolean isTerminal(
@@ -613,7 +747,39 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 17. VALIDATE CANCELLATION PREPARATION
+    // 18. CHECK WHETHER PROCESSING MUST STOP
+    // ==========================================
+
+    private boolean shouldStopProcessing(
+            CancellationPreparation preparation) {
+
+        return isTerminal(preparation)
+
+                || preparation.manualReviewRequired()
+
+                || preparation.cancellationStatus()
+                    == OrderCancellationStatus.FAILED;
+    }
+
+
+    // ==========================================
+    // 19. CHECK FINALIZATION ELIGIBILITY
+    // ==========================================
+
+    private boolean isReadyForFinalization(
+            CancellationPreparation preparation) {
+
+        return !preparation.manualReviewRequired()
+
+                && preparation.financiallyReconciled()
+
+                && preparation.cancellationStatus()
+                    == OrderCancellationStatus.PROCESSING;
+    }
+
+
+    // ==========================================
+    // 20. VALIDATE CANCELLATION PREPARATION
     // ==========================================
 
     private void validatePreparation(
@@ -648,7 +814,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 18. VALIDATE CANCELLATION ID
+    // 21. VALIDATE CANCELLATION ID
     // ==========================================
 
     private void validateCancellationId(
@@ -665,7 +831,7 @@ public class OrderCancellationService {
 
 
     // ==========================================
-    // 19. VALIDATE REFUND ID
+    // 22. VALIDATE REFUND ID
     // ==========================================
 
     private void validateRefundId(

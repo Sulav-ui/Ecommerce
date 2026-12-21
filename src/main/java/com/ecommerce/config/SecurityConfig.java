@@ -1,13 +1,18 @@
 package com.ecommerce.config;
 
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
 import org.springframework.http.HttpMethod;
+
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+
 import org.springframework.security.config.http.SessionCreationPolicy;
+
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
@@ -18,7 +23,8 @@ import com.ecommerce.security.JwtAuthenticationFilter;
 @EnableMethodSecurity
 public class SecurityConfig {
 
-    private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final JwtAuthenticationFilter
+            jwtAuthenticationFilter;
 
 
     // ==========================================
@@ -28,7 +34,8 @@ public class SecurityConfig {
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter) {
 
-        this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.jwtAuthenticationFilter =
+                jwtAuthenticationFilter;
     }
 
 
@@ -104,6 +111,9 @@ public class SecurityConfig {
                 // ADMIN ENDPOINTS
                 // ==========================================
 
+                // Includes administrator order cancellation
+                // management and retry endpoints.
+
                 .requestMatchers(
                     "/api/admin/**"
                 ).hasRole("ADMIN")
@@ -116,6 +126,16 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/api/operations/**"
                 ).hasAnyRole("ADMIN", "OPERATIONS")
+
+
+                // ==========================================
+                // CUSTOMER ORDER CANCELLATION ENDPOINTS
+                // ==========================================
+
+                .requestMatchers(
+                    "/api/customer/order-cancellations",
+                    "/api/customer/order-cancellations/**"
+                ).hasRole("CUSTOMER")
 
 
                 // ==========================================
@@ -137,6 +157,16 @@ public class SecurityConfig {
 
 
                 // ==========================================
+                // CHECKOUT ENDPOINTS
+                // ==========================================
+
+                .requestMatchers(
+                    "/api/checkout",
+                    "/api/checkout/**"
+                ).hasRole("CUSTOMER")
+
+
+                // ==========================================
                 // TEMPORARY TEST ENDPOINTS
                 // ==========================================
 
@@ -144,12 +174,7 @@ public class SecurityConfig {
                     "/api/test/**"
                 ).authenticated()
 
-                .requestMatchers(
-                        "/api/checkout",
-                        "/api/checkout/**"
-                ).hasRole("CUSTOMER")
-                
-                
+
                 // ==========================================
                 // DENY UNDEFINED ENDPOINTS
                 // ==========================================
@@ -177,7 +202,7 @@ public class SecurityConfig {
 
             .exceptionHandling(exception -> exception
 
-                // Handle 401 Unauthorized
+                // Handle 401 Unauthorized.
 
                 .authenticationEntryPoint(
                     (request, response, ex) -> {
@@ -189,12 +214,13 @@ public class SecurityConfig {
                         );
 
                         response.getWriter().write(
-                            "{\"status\":401,\"message\":\"Authentication required\"}"
+                            "{\"status\":401,"
+                            + "\"message\":\"Authentication required\"}"
                         );
                     }
                 )
 
-                // Handle 403 Forbidden
+                // Handle 403 Forbidden.
 
                 .accessDeniedHandler(
                     (request, response, ex) -> {
@@ -206,7 +232,8 @@ public class SecurityConfig {
                         );
 
                         response.getWriter().write(
-                            "{\"status\":403,\"message\":\"Access denied\"}"
+                            "{\"status\":403,"
+                            + "\"message\":\"Access denied\"}"
                         );
                     }
                 )
@@ -244,10 +271,13 @@ public class SecurityConfig {
             jwtFilterRegistration() {
 
         FilterRegistrationBean<JwtAuthenticationFilter> registration =
-                new FilterRegistrationBean<>(jwtAuthenticationFilter);
+                new FilterRegistrationBean<>(
+                        jwtAuthenticationFilter
+                );
 
         registration.setEnabled(false);
 
         return registration;
     }
+
 }
