@@ -4,7 +4,6 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -26,10 +25,14 @@ import com.ecommerce.repository.OrderCancellationRepository;
 import com.ecommerce.service.CancellationTransactionService
         .CancellationPreparation;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonParseException;
+
 import com.stripe.model.Event;
 import com.stripe.model.PaymentIntent;
 import com.stripe.model.Refund;
-import com.stripe.model.StripeObject;
 
 @Service
 public class StripeWebhookService {
@@ -39,23 +42,17 @@ public class StripeWebhookService {
                     StripeWebhookService.class
             );
 
-    private final PaymentGatewayService
-            paymentGatewayService;
+    private final PaymentGatewayService paymentGatewayService;
 
-    private final WebhookTransactionService
-            webhookTransactionService;
+    private final WebhookTransactionService webhookTransactionService;
 
-    private final PaymentTransactionService
-            paymentTransactionService;
+    private final PaymentTransactionService paymentTransactionService;
 
-    private final RefundTransactionService
-            refundTransactionService;
+    private final RefundTransactionService refundTransactionService;
 
-    private final OrderCancellationRepository
-            orderCancellationRepository;
+    private final OrderCancellationRepository orderCancellationRepository;
 
-    private final OrderCancellationService
-            orderCancellationService;
+    private final OrderCancellationService orderCancellationService;
 
 
     // ==========================================
@@ -63,11 +60,17 @@ public class StripeWebhookService {
     // ==========================================
 
     public StripeWebhookService(
+
             PaymentGatewayService paymentGatewayService,
+
             WebhookTransactionService webhookTransactionService,
+
             PaymentTransactionService paymentTransactionService,
+
             RefundTransactionService refundTransactionService,
+
             OrderCancellationRepository orderCancellationRepository,
+
             OrderCancellationService orderCancellationService) {
 
         this.paymentGatewayService =
@@ -96,24 +99,99 @@ public class StripeWebhookService {
 
     private String extractGatewayObjectId(Event event) {
 
-        var deserializer =
-                event.getDataObjectDeserializer();
+        if (event == null
+                || event.getType() == null
+                || event.getData() == null) {
 
-        StripeObject stripeObject =
-                deserializer.getObject()
-                        .orElse(null);
-
-        if (stripeObject instanceof PaymentIntent intent) {
-
-            return intent.getId();
+            return null;
         }
 
-        if (stripeObject instanceof Refund refund) {
+        String expectedObjectType;
 
-            return refund.getId();
+        String expectedIdPrefix;
+
+        if (event.getType().startsWith("payment_intent.")) {
+
+            expectedObjectType = "payment_intent";
+
+            expectedIdPrefix = "pi_";
+
+        } else if (event.getType().startsWith("refund.")) {
+
+            expectedObjectType = "refund";
+
+            expectedIdPrefix = "re_";
+
+        } else {
+
+            return null;
         }
 
-        return null;
+        // Extract only the object identifier.
+        // Do not depend on version-specific Stripe deserialization.
+        // The current gateway state is retrieved separately.
+
+        try {
+
+            String rawJson =
+                    event.getDataObjectDeserializer()
+                            .getRawJson();
+
+            if (rawJson == null || rawJson.isBlank()) {
+
+                return null;
+            }
+
+            JsonElement json =
+                    JsonParser.parseString(rawJson);
+
+            if (!json.isJsonObject()) {
+
+                return null;
+            }
+
+            JsonObject object =
+                    json.getAsJsonObject();
+
+            JsonElement objectType =
+                    object.get("object");
+
+            JsonElement id =
+                    object.get("id");
+
+            if (objectType == null
+                    || !objectType.isJsonPrimitive()
+                    || !objectType.getAsJsonPrimitive().isString()
+                    || id == null
+                    || !id.isJsonPrimitive()
+                    || !id.getAsJsonPrimitive().isString()) {
+
+                return null;
+            }
+
+            String gatewayObjectId =
+                    id.getAsString();
+
+            if (!expectedObjectType.equals(
+                    objectType.getAsString())
+                    || !gatewayObjectId.startsWith(expectedIdPrefix)
+                    || gatewayObjectId.length()
+                            <= expectedIdPrefix.length()) {
+
+                return null;
+            }
+
+            return gatewayObjectId;
+
+        } catch (JsonParseException exception) {
+
+            logger.warn(
+                    "Unable to extract webhook object ID. Event ID: {}",
+                    event.getId()
+            );
+
+            return null;
+        }
     }
 
 
@@ -122,7 +200,9 @@ public class StripeWebhookService {
     // ==========================================
 
     private Long extractMetadataId(
+
             Map<String, String> metadata,
+
             String key) {
 
         if (metadata == null
@@ -135,9 +215,8 @@ public class StripeWebhookService {
 
         try {
 
-            Long id = Long.valueOf(
-                    metadata.get(key)
-            );
+            Long id =
+                    Long.valueOf(metadata.get(key));
 
             if (id <= 0) {
 
@@ -162,7 +241,7 @@ public class StripeWebhookService {
     private void processPaymentIntent(
             String paymentIntentId) {
 
-        // Retrieve current gateway state.
+        // Retrieve authoritative Stripe payment state.
 
         PaymentIntent paymentIntent =
                 paymentGatewayService
@@ -211,9 +290,13 @@ public class StripeWebhookService {
 
                 paymentTransactionService
                         .reconcileSuccessfulPayment(
+
                                 orderId,
+
                                 paymentId,
+
                                 transactionId,
+
                                 paymentIntent
                         );
 
@@ -221,14 +304,17 @@ public class StripeWebhookService {
 
             case "requires_payment_method":
 
-                if (paymentIntent.getLastPaymentError()
-                        != null) {
+                if (paymentIntent.getLastPaymentError() != null) {
 
                     paymentTransactionService
                             .reconcileFailedPayment(
+
                                     orderId,
+
                                     paymentId,
+
                                     transactionId,
+
                                     paymentIntent
                             );
                 }
@@ -239,9 +325,13 @@ public class StripeWebhookService {
 
                 paymentTransactionService
                         .reconcileCancelledPayment(
+
                                 orderId,
+
                                 paymentId,
+
                                 transactionId,
+
                                 paymentIntent
                         );
 
@@ -305,8 +395,8 @@ public class StripeWebhookService {
         if (paymentIntent == null
                 || !Boolean.FALSE.equals(
                         paymentIntent.getLivemode())
-                || !refund.getPaymentIntent().equals(
-                        paymentIntent.getId())
+                || !refund.getPaymentIntent()
+                        .equals(paymentIntent.getId())
                 || !"succeeded".equals(
                         paymentIntent.getStatus())) {
 
@@ -319,7 +409,9 @@ public class StripeWebhookService {
 
         Long internalRefundId =
                 extractMetadataId(
+
                         refund.getMetadata(),
+
                         "refundId"
                 );
 
@@ -332,13 +424,14 @@ public class StripeWebhookService {
                         );
 
         // Reconcile refund and payment balance.
-        // This transaction must finish before cancellation
-        // reconciliation starts.
+        // Complete this transaction before cancellation processing.
 
         PaymentRefundResponse refundResponse =
                 refundTransactionService
                         .completeRefundInitiation(
+
                                 preparation,
+
                                 refund
                         );
 
@@ -350,11 +443,14 @@ public class StripeWebhookService {
             );
         }
 
-        // Reconcile associated order cancellation, if present.
+        // Reconcile associated cancellation if present.
 
         reconcileAssociatedCancellation(
+
                 internalRefundId,
+
                 refundResponse.getRefundStatus(),
+
                 refund.getStatus()
         );
     }
@@ -365,8 +461,11 @@ public class StripeWebhookService {
     // ==========================================
 
     private void reconcileAssociatedCancellation(
+
             Long internalRefundId,
+
             RefundStatus refundStatus,
+
             String gatewayRefundStatus) {
 
         // Find cancellation using the persisted association.
@@ -408,7 +507,7 @@ public class StripeWebhookService {
             return;
         }
 
-        // Manual review must remain under administrator control.
+        // Preserve administrator-controlled manual review.
 
         if (cancellation.isManualReviewRequired()) {
 
@@ -435,8 +534,7 @@ public class StripeWebhookService {
             return;
         }
 
-        // REQUESTED cancellations must enter PROCESSING
-        // through the normal orchestration flow.
+        // Requested cancellations must enter processing first.
 
         if (cancellation.getCancellationStatus()
                 == OrderCancellationStatus.REQUESTED) {
@@ -452,8 +550,8 @@ public class StripeWebhookService {
 
         CancellationPreparation result;
 
-        // Confirm successful refund only when both gateway
-        // and persisted refund states indicate success.
+        // Confirm refund only when both persisted and
+        // gateway refund states indicate success.
 
         if (refundStatus == RefundStatus.SUCCESS) {
 
@@ -471,28 +569,30 @@ public class StripeWebhookService {
                     internalRefundId
             );
 
-            // This method validates persisted refund success
-            // and invokes cancellation finalization when eligible.
+            result =
+                    orderCancellationService
+                            .reconcileRefundSuccess(
 
-            result = orderCancellationService
-                    .reconcileRefundSuccess(
-                            cancellationId,
-                            internalRefundId
-                    );
+                                    cancellationId,
+
+                                    internalRefundId
+                            );
 
         } else {
 
-            // Pending or failed refunds must be handled
-            // by the normal reconciliation workflow.
+            // Pending or failed refunds follow normal reconciliation.
 
-            result = orderCancellationService
-                    .reconcileCancellationRefund(
-                            cancellationId
-                    );
+            result =
+                    orderCancellationService
+                            .reconcileCancellationRefund(
+                                    cancellationId
+                            );
         }
 
         logCancellationResult(
+
                 result,
+
                 internalRefundId
         );
     }
@@ -503,7 +603,9 @@ public class StripeWebhookService {
     // ==========================================
 
     private void logCancellationResult(
+
             CancellationPreparation result,
+
             Long refundId) {
 
         if (result == null) {
@@ -531,9 +633,13 @@ public class StripeWebhookService {
                         + "Refund ID: {}, "
                         + "Status: {}, "
                         + "Financially reconciled: {}",
+
                 result.cancellationId(),
+
                 refundId,
+
                 result.cancellationStatus(),
+
                 result.financiallyReconciled()
         );
     }
@@ -552,8 +658,7 @@ public class StripeWebhookService {
         String gatewayObjectId =
                 eventData.gatewayObjectId();
 
-        // Recover object ID if it was not available
-        // during initial registration.
+        // Recover object ID if unavailable during registration.
 
         if (gatewayObjectId == null
                 || gatewayObjectId.isBlank()) {
@@ -565,8 +670,8 @@ public class StripeWebhookService {
                             );
 
             if (stripeEvent == null
-                    || !eventData.gatewayEventId().equals(
-                            stripeEvent.getId())
+                    || !eventData.gatewayEventId()
+                            .equals(stripeEvent.getId())
                     || !eventType.equals(
                             stripeEvent.getType())
                     || !Boolean.FALSE.equals(
@@ -578,9 +683,7 @@ public class StripeWebhookService {
             }
 
             gatewayObjectId =
-                    extractGatewayObjectId(
-                            stripeEvent
-                    );
+                    extractGatewayObjectId(stripeEvent);
         }
 
         if (gatewayObjectId == null
@@ -651,14 +754,15 @@ public class StripeWebhookService {
 
             routeWebhookEvent(eventData);
 
-            // Mark event as successfully processed.
+            // Mark successfully processed.
 
-            webhookTransactionService.markProcessed(
+            webhookTransactionService
+                    .markProcessed(
 
-                    eventData.id(),
+                            eventData.id(),
 
-                    eventData.processingAttempts()
-            );
+                            eventData.processingAttempts()
+                    );
 
             logger.info(
                     "Webhook event processed. Event ID: {}",
@@ -669,19 +773,22 @@ public class StripeWebhookService {
 
             // Record sanitized failure information.
 
-            webhookTransactionService.markFailed(
+            webhookTransactionService
+                    .markFailed(
 
-                    eventData.id(),
+                            eventData.id(),
 
-                    eventData.processingAttempts(),
+                            eventData.processingAttempts(),
 
-                    exception.getClass().getSimpleName()
-            );
+                            exception.getClass().getSimpleName()
+                    );
 
             logger.warn(
                     "Webhook processing failed. "
                             + "Event ID: {}, Error type: {}",
+
                     eventData.gatewayEventId(),
+
                     exception.getClass().getSimpleName()
             );
         }
@@ -694,7 +801,9 @@ public class StripeWebhookService {
 
     @Transactional(propagation = Propagation.NEVER)
     public void receiveWebhook(
+
             String payload,
+
             String signatureHeader) {
 
         // Verify Stripe signature before processing.
@@ -702,18 +811,19 @@ public class StripeWebhookService {
         Event stripeEvent =
                 paymentGatewayService
                         .verifyWebhookSignature(
+
                                 payload,
+
                                 signatureHeader
                         );
 
-        // Extract Stripe object identifier.
+        // Extract object identifier without relying on full
+        // Stripe API version-specific deserialization.
 
         String gatewayObjectId =
-                extractGatewayObjectId(
-                        stripeEvent
-                );
+                extractGatewayObjectId(stripeEvent);
 
-        // Register verified webhook.
+        // Register the verified webhook event.
 
         Long eventId;
 
@@ -722,7 +832,9 @@ public class StripeWebhookService {
             eventId =
                     webhookTransactionService
                             .registerEvent(
+
                                     stripeEvent,
+
                                     gatewayObjectId
                             );
 
@@ -730,13 +842,13 @@ public class StripeWebhookService {
 
             // A concurrent request may have registered
             // the same Stripe event.
-            //
-            // Retry registration in a new transaction.
 
             eventId =
                     webhookTransactionService
                             .registerEvent(
+
                                     stripeEvent,
+
                                     gatewayObjectId
                             );
         }
